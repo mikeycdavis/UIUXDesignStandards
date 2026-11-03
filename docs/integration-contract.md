@@ -402,17 +402,61 @@ Every other at-rule is in the second table.
 | a functional or unlisted pseudo-class selector is outside the decided list of selector forms | `:is() :where() :not()` other than `:not(:focus-visible)`, `:has() :host() :nth-*()`, any other pseudo-class or functional selector, an unresolved `&` (a top-level `&` has no parent and is invalid Sass) |
 | an interpolation in the selector may make it a focus rule | an unknown interpolation anywhere in a selector, or any interpolation in a selector head |
 | a comment inside the selector may split or join its compounds | a `/* */` or `//` comment between the parts of a selector head (a comment before the head is not inside it) |
-| a selector the closed list does not positively recognise (malformed or unlisted syntax) | a selector that is not compounds of type/universal, `#id`, `.class`, `[attribute]`, listed pseudo-classes and pseudo-elements joined by descendant, child or sibling combinators (`:focus..x`, `a >> b`, a trailing combinator, a pseudo-element before a combinator or followed by a class, id, attribute, another pseudo-element or a pseudo-class other than `:hover :active :focus :focus-visible`, a CSS escape in any indicator value, an empty list member such as `:focus,`, an attribute selector without a value after its operator, a leading combinator in a composed selector, Less `@{...}` interpolation, Sass `#{...}` interpolation outside a `.scss` file, a parent selector `&` that is not at the start of a compound, and ANY malformed member in a selector list, or one naming a pseudo-class or pseudo-element not known to be valid, or a known functional pseudo-class with an empty, unbalanced or (nth-*) non-An+B argument, which invalidates the whole list) |
+| a selector the closed list does not positively recognise (unlisted syntax) | valid selector syntax the detector does not decide: a pseudo-element before a combinator or followed by a class, id, attribute, another pseudo-element or a pseudo-class other than `:hover :active :focus :focus-visible`, a namespace (`ns\|a`), a non-ASCII name, and a selector LIST that names a pseudo-class, pseudo-element or function the grammar does not list, which a browser discards whole, so every branch of the list is undecided |
+| the selector is malformed under the frozen grammar, so no finding can be established | a structurally invalid selector (section 4.1): an empty list member (`:focus,`, `, :focus`), a leading, trailing or adjacent combinator (`:focus >`, `:focus >> a`), unbalanced delimiters or quotes (`[`, `(`, `)`, `"`), an incomplete attribute (`[a=]`), an invalid argument to a known functional pseudo-class (`:not()`, `:dir(x)`, `:nth-child()`, `:has(>)`), an invalid `&` (not at the start of a compound, or in a rule with no parent), and a leading combinator combined with `&`; one such member makes every branch of its list, and of every rule nested under it, undecided |
 | a CSS escape in the selector may spell a focus pseudo-class | a backslash escape anywhere in a selector (for example the escaped spelling of focus) |
 | a Sass placeholder selector emits nothing unless it is extended, and an @extend may be in another file | `%name` anywhere in a selector |
 | the outline is not removed by exactly one plain 'outline: none\|0' declaration (several declarations, a longhand, all:, an important or unresolved value are not decided) | several `outline` declarations, `outline-style`, `outline-width`, `all`, `!important`, `var()`, `env()`, a Sass variable, an interpolation or a calculation in the outline, or an outline that is neither the removal nor the not-a-removal form |
 | a replacement indicator is not a plain literal in this block (an unresolved, calculated, disabled, important or repeated value is not decided) | an unresolved, calculated (`calc() min() max() clamp()`), disabled (`none`, `0`, `transparent`, `initial`, `unset`, `revert`, `inherit`) or `!important` value of an indicator property, an unknown `@apply` token, a border built from style/width longhands without a shorthand, a repeated indicator property, and any of `opacity`, `visibility`, `display`, `clip`, `clip-path`, `mask*`, `filter`, `backdrop-filter`, `mix-blend-mode`, `forced-color-adjust`, `content-visibility`, `border-image*` beside an indicator (they can hide what it paints) |
 | a nested rule inherits declarations of an enclosing rule or layer, and the cascade between them is not decided | a rule nested under a rule or group at-rule that declares an indicator, outline or `@apply`; a rule that declares an indicator or `@apply` nested under any ancestor that declares `opacity`, `visibility`, `display`, `clip`, `clip-path`, `mask*`, `filter`, `backdrop-filter`, `mix-blend-mode`, `forced-color-adjust`, `content-visibility` or `border-image*` (the ancestor can hide what the nested rule paints); any rule inside `@layer` |
 | an interpolation or a CSS escape in a property name may be outline or an indicator property; an interpolation outside a property: value declaration | an unknown property name or declaration shape |
-| the rule is nested deeper, or its composed selector list is longer, than the decided bound (32 levels, 256 selectors) | nesting beyond 32 levels, or a rule whose composed selector list (the cross product of comma lists with its ancestors) exceeds 256; work per rule is bounded, so a small hostile file cannot exhaust memory or time |
+| the selector or its expansion exceeds the parser's size, depth or branch bound, so it is not read | a head or composed selector over 4,096 bytes; composed selectors over 65,536 bytes in one stylesheet (spent in source order, the crossing rule and every later composing rule are bound); a rule composing more than 256 branches; nesting over 32 levels, counted across every block kind and functional-argument nesting; none of these is read, expanded or allocated (section 4.1) |
 | a control directive, @include, @extend or mixin call in the rule may change its declarations, which are not modelled | a block-less `@include`, `@extend` or Less mixin call (`.ring();`) in the rule's own text, or a control directive / `@include` block inside it |
 | it sits inside an @include / control directive / mixin whose selector semantics are not modelled | `@include`, `@each`, `@if`, `@else`, `@for`, `@while`, `@mixin`, `@function`, `@scope`, and every at-rule other than the conditional group rules `@media @supports @container @layer @document @starting-style` (`@page`, `@property`, an unknown one) |
 | a nested property block spells its declarations indirectly | `outline: { style: none }` under a focus rule; the owning rule is undecided too, because the block may restore or remove what its flat declarations show |
+
+### 4.1 The selector grammar (frozen, ST-09)
+
+The detector reads a selector with a small in-repository parser (`scripts/lib/selector-parser.mjs`, with the block tree in
+`scripts/lib/rule-tree.mjs`), not with regular expressions. Syntax and detector semantics are two questions, and every
+input falls into exactly one class; none of the classes is a finding, a clean pass or an exception:
+
+1. **`parserBound`** - the text exceeds a limit, so it is not read.
+2. **`selectorMalformed`** - structurally invalid under the grammar below, so no finding can be established.
+3. **valid but unsupported** (`selectorSyntax`, `selectorFunctional`, and the existing escape, placeholder, comment and
+   interpolation reasons) - valid syntax the detector does not decide: an unlisted pseudo-class or pseudo-element name, an
+   unmodelled function, a CSS escape, a namespace.
+4. **decided** - a form on the closed list.
+
+Precedence when several apply: `parserBound`, then `selectorMalformed`, then an unknowable value (comment, interpolation), then escape and placeholder, then
+`selectorFunctional` / `selectorSyntax`, then decided. A malformed member invalidates its whole list, as in a browser.
+
+**Grammar.** A selector list is one or more complex selectors separated by commas, with no empty member. A complex selector
+is compounds joined by a descendant (whitespace), `>`, `+` or `~` combinator, with no leading, trailing or adjacent
+combinator (a nested rule head may lead with one when it has a parent, and may not combine it with `&`). A compound is
+one optional type or `*` followed by any number of `#id`, `.class`, `[attribute]`, `:pseudo-class`, `::pseudo-element`
+parts; a type selector only starts a compound. `[attribute]` is a name, or a name, an operator
+(`= ~= |= ^= $= *=`), a quoted string or identifier value and an optional `i` or `s` flag; `[a=]` and an unclosed `[` are malformed. `&` is
+the parent selector: only in a rule head that has a parent, only at the start of a compound, optionally joined to an
+identifier suffix (`&-x`). Functional pseudo-classes: `:is :where :not :matches :host :host-context :-webkit-any :-moz-any` take a
+comma list of selectors with no empty member; `:has` takes a comma list of relative selectors (a leading combinator is allowed);
+`:nth-child :nth-last-child` take An+B (`even`, `odd`, `an+b`, an integer) and optionally `of` a selector list; `:nth-of-type
+:nth-last-of-type` take An+B; `:dir` takes `ltr` or `rtl`; `:lang` takes a comma list of language ranges. An argument that does not fit is
+malformed. The one decided functional form is `:not(:focus-visible)`.
+Known divergences from a browser, kept deliberately (they are the grammar the detector has always applied): a pseudo-class
+other than `:hover :active :focus :focus-visible` after a pseudo-element, and a pseudo-element inside a functional argument,
+are read as valid-but-unsupported rather than malformed; `:lang(*)` is accepted. A browser's forgiving `:is()` / `:where()` lists
+are not forgiving here: an invalid argument is malformed.
+
+**Limits** (a change to any of them is a decision, not a tuning): 4,096 bytes per rule head or composed selector; 65,536
+composed bytes per stylesheet, spent in source order; 256 composed branches per rule; depth 32, counting every recursively
+parsed block (style rules, group and other at-rules, property blocks, directive and mixin bodies) and functional-argument
+nesting in one budget. Every count and length is computed with checked or saturating arithmetic and refused at the bound before
+any multiplication, concatenation, recursion or allocation, so a hostile input (`a{` then `& &{` repeated 24 times) is
+read in linear time and memory and yields `parserBound`, never an exception, a hang or a partial finding.
+
+**Nested property blocks.** A relevant nested property block (`outline: { style: none }`) makes the rule that owns it, and
+every rule nested under that rule, undecided (`a nested property block spells its declarations indirectly`).
 
 **The `var()` assumption, stated once.** A custom property is decided in exactly one place: the colour token of a
 restoring outline whose width and style are literal (a literal width and style with a `var()` colour, the form the compliant fixture

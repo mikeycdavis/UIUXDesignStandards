@@ -1,0 +1,176 @@
+// ST-09 evidence: the reproduced defects, the bounds on both sides, malformed input, scaling and ownership,
+// all through the real detector (scripts/uiux.mjs).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { runAudit } from "../scripts/uiux.mjs";
+import { parseBlocks } from "../scripts/lib/rule-tree.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const FOCUS_RULE = "accessibility.no-removed-focus-indicators";
+const REASONS = {
+  malformed: /malformed under the frozen grammar/,
+  bound: /size, depth or branch bound/,
+  nested: /nested property block spells/,
+  syntax: /closed list does not positively recognise/,
+  functional: /functional or unlisted pseudo-class/,
+  interpolation: /interpolation in the selector/,
+};
+
+async function audit(css, file = "f.scss") {
+  const dir = await mkdtemp(path.join(tmpdir(), "uiux-st09-"));
+  try {
+    await writeFile(path.join(dir, file), css);
+    const a = await runAudit(dir);
+    return {
+      findings: a.findings.filter((f) => f.rule === FOCUS_RULE),
+      unexaminable: a.detectorsUnexaminable.filter((u) => u.rule === FOCUS_RULE).map((u) => u.reason),
+    };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+const undecided = async (css, reason, file) => {
+  const r = await audit(css, file);
+  assert.deepEqual(r.findings, [], css.slice(0, 120));
+  assert.equal(r.unexaminable.length >= 1, true, "no unexaminable record: " + css.slice(0, 120));
+  assert.match(r.unexaminable[0], reason, css.slice(0, 120));
+};
+const nest = (n, inner, open = "a{", close = "}") => open.repeat(n) + inner + close.repeat(n);
+
+test("the P1 reproduction: 144 bytes, 24 levels of `& &`, is read within a small heap and a fixed time", async () => {
+  const css = "a{" + "& &{".repeat(24) + ":focus{outline:none;}" + "}".repeat(25);
+  assert.equal(Buffer.byteLength(css), 144);
+  const dir = await mkdtemp(path.join(tmpdir(), "uiux-p1-"));
+  try {
+    await writeFile(path.join(dir, "f.scss"), css);
+    const started = Date.now();
+    const run = spawnSync(process.execPath, ["--max-old-space-size=64", "--stack-size=200", path.join(ROOT, "scripts/uiux.mjs"), "audit", dir, "--json"], { encoding: "utf8", maxBuffer: 1 << 26 });
+    assert.equal(run.status, 0, String(run.stderr).slice(0, 200));
+    assert.equal(Date.now() - started < 8000, true);
+    const result = JSON.parse(run.stdout);
+    assert.deepEqual(result.findings.filter((f) => f.rule === FOCUS_RULE), []);
+    const u = result.detectorsUnexaminable.filter((x) => x.rule === FOCUS_RULE);
+    assert.equal(u.length >= 1, true);
+    assert.match(u[0].reason, REASONS.bound);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("`& &` below the bound is still composed and decided; the bound is on the expansion, not on the pattern", async () => {
+  // 3 levels: 8 branches of a short selector
+  const r = await audit("a{& &{& &{& &{:focus{outline:none;}}}}}\n");
+  assert.equal(r.findings.length, 1);
+});
+
+test("P2 (ancestor): a nested property block makes its owner and every rule nested under it undecided", async () => {
+  await undecided("a { outline: { style: none } .b:focus { outline: none; } }\n", REASONS.nested);
+  await undecided("a { outline: { style: none } .b { .c { &:focus { outline: none; } } } }\n", REASONS.nested);
+  await undecided("a { .b { outline: { style: none } .c:focus { outline: none; } } }\n", REASONS.nested);
+  // a property block that cannot decide the indicator does not undecide its neighbours
+  const r = await audit("a { margin: { left: 1px } .b:focus { outline: none; } }\n");
+  assert.equal(r.findings.length, 1);
+});
+
+test("P2 (trailing combinator): a list holding a structurally invalid member produces no finding", async () => {
+  for (const head of [":focus, :not(.a) >", ":focus >", ":focus,", ", :focus", ":focus >> .a", ":focus, > .a", ":focus,, .a", "> :focus"]) {
+    await undecided(`${head} { outline: none; }\n`, REASONS.malformed);
+  }
+  // the same members, valid, are decided
+  for (const head of [":focus, :not(.a)", ":focus, .a > .b"]) assert.equal((await audit(`${head} { outline: none; }\n`)).findings.length, 1, head);
+});
+
+test("malformed delimiters, quotes and attributes", async () => {
+  for (const head of [":focus[", ":focus[a", ":focus[a=]", ":focus[=x]", ":focus:not(", ":focus)", ":focus:not(.a", ":focus:is(", ":focus:nth-child()", ":focus:nth-child(2n+)", ":focus:dir(x)", ":focus:has(>)", ":focus.", ":focus#", ":focus:::before"]) {
+    await undecided(`${head} { outline: none; }\n`, REASONS.malformed);
+  }
+});
+
+test("valid but unsupported is not malformed", async () => {
+  await undecided(":focus, :foo { outline: none; }\n", REASONS.syntax);
+  // a valid functional member undecides only its own branch; the decided sibling still decides
+  const f = await audit(":focus, :is(.a) { outline: none; }\n");
+  assert.equal(f.findings.length, 1);
+  assert.match(f.unexaminable[0], REASONS.functional);
+  await undecided(":focus, ns|a { outline: none; }\n", REASONS.syntax);
+});
+
+test("composed branches: 256 are read, 257 are bound, across a list and across nesting", async () => {
+  const list = (n) => Array.from({ length: n }, (_, i) => `.c${i}`).join(",");
+  assert.equal((await audit(`${list(255)}, :focus { outline: none; }\n`)).findings.length, 1); // 256 members
+  await undecided(`${list(256)}, :focus { outline: none; }\n`, REASONS.bound); // 257
+  // 16 x 16 = 256 through nesting, 16 x 17 = 272
+  assert.equal((await audit(`${list(16)}{ ${list(15)}, :focus{ outline:none; } }\n`)).findings.length, 1);
+  await undecided(`${list(16)}{ ${list(17)}, :focus{ outline:none; } }\n`, REASONS.bound);
+});
+
+test("depth: 32 is read and 33 is bound, in every kind of block", async () => {
+  const focus = ":focus{outline:none;}";
+  // style rules: 31 wrappers + the focus rule = 32 levels
+  assert.equal((await audit(nest(31, focus))).findings.length, 1);
+  await undecided(nest(32, focus), REASONS.bound);
+  // group at-rules count too
+  assert.equal((await audit(nest(31, focus, "@media (min-width:1px){"))).findings.length, 1);
+  await undecided(nest(32, focus, "@media (min-width:1px){"), REASONS.bound);
+  // @include and mixin bodies are blocks (undecided for another reason, but never past the bound unbounded)
+  const inc = await audit(nest(40, focus, "@include m {"));
+  assert.deepEqual(inc.findings, []);
+  // property blocks
+  const pb = await audit(nest(40, focus, "outline: {"));
+  assert.deepEqual(pb.findings, []);
+  // functional-argument nesting shares the budget: 31 blocks leave 1 level; 2 nested functions exceed it
+  await undecided(nest(30, ":focus:is(:is(:is(.a))){outline:none;}"), REASONS.bound);
+  assert.equal((await audit(nest(2, ":focus:is(:is(.a)){outline:none;}"))).findings.length, 0); // :is is undecided, never a finding
+});
+
+test("a stylesheet-wide total: 65,536 composed bytes are spent in source order", () => {
+  const big = "p".repeat(3000);
+  // each rule composes ~3 KB against its parent; the 22nd crosses 65,536 and every later one is bound
+  let css = `.${big}{`;
+  for (let i = 0; i < 30; i++) css += `.x${i}{}`;
+  css += "}";
+  const nodes = parseBlocks(css);
+  const bound = nodes.map((n) => n.reasons[0] === "bound");
+  const first = bound.indexOf(true);
+  assert.equal(first > 0, true);
+  assert.equal(bound.slice(first).every(Boolean), true, "after the crossing every composing rule is bound");
+});
+
+test("linear scaling: doubling a 1 MB-class input at most roughly doubles the time", () => {
+  const rule = (i) => `.a${i} .b${i}:focus > .c { outline: none; box-shadow: 0 0 2px red; }\n`;
+  const make = (n) => Array.from({ length: n }, (_, i) => rule(i)).join("");
+  const time = (css) => { const t = process.hrtime.bigint(); parseBlocks(css); return Number(process.hrtime.bigint() - t) / 1e6; };
+  const small = make(7000);
+  const large = make(15000);
+  assert.equal(Buffer.byteLength(large) > 1_000_000, true);
+  time(small); // warm up
+  const t1 = Math.min(time(small), time(small), time(small));
+  const t2 = Math.min(time(large), time(large), time(large));
+  assert.equal(t2 < t1 * 4 + 50, true, `${t1.toFixed(1)} ms -> ${t2.toFixed(1)} ms`);
+  // one 1 MB selector head is refused without being scanned into a composition
+  const head = "a,".repeat(500000) + "b{}";
+  const t = time(head);
+  assert.equal(t < 2000, true, t + " ms");
+});
+
+test("interpolation, at-rules and repeated `&` suffixes", async () => {
+  await undecided("#{$x}:focus { outline: none; }\n", REASONS.interpolation);
+  await undecided(":focus, :dir(#{$d}) { outline: none; }\n", /malformed|closed list|functional/);
+  assert.equal((await audit("@media (min-width:1px){ :focus { outline: none; } }\n")).findings.length, 1);
+  assert.equal((await audit("@at-root { .a:focus { outline: none; } }\n")).findings.length, 1);
+  assert.equal((await audit(".a { &:focus { outline: none; } }\n")).findings.length, 1);
+  // `&-x&-y` repeated: a suffix is joined to an identifier only; the composition is refused, never exponential
+  await undecided("a{" + "&-x &-y{".repeat(24) + ":focus{outline:none;}" + "}".repeat(25) + "\n", /./);
+  // a parent reference with no parent is malformed, not decided
+  await undecided("&:focus { outline: none; }\n", REASONS.malformed);
+});
+
+test("#40 AC1: the exact reproduction with :focus-visible is a finding", async () => {
+  const r = await audit(":focus-visible {\n  outline: none;\n  @apply ring-0 #{!important};\n  @apply ring-2;\n}\n");
+  assert.equal(r.findings.length, 1);
+});
