@@ -117,6 +117,17 @@ test("forgiving lists and :dir(x) are valid-but-unsupported, never malformed", a
   for (const arg of [":not(,)", ":not(.a,)", ":has(,)", ":dir()", ":lang(en,)"]) await undecided(`:focus${arg} { outline: none; }\n`, REASONS.malformed);
 });
 
+test(":is() and :where() drop only the member a browser rejects, so the decided sibling still decides (Chromium keeps these lists)", async () => {
+  for (const file of ["f.css", "f.scss", "f.less"]) {
+    for (const member of [":is(::before)", ":where(:foo)", ":is(:lang(*))", ":is(ns|a)", ":where(::before:hover)"]) {
+      const r = await audit(`.b:focus, ${member} { outline: none; }\n`, file);
+      assert.equal(r.findings.length, 1, member + file);
+    }
+  }
+  // a functional pseudo-element may take the user-action pseudo-classes (Chromium accepts `::part(x):hover`)
+  assert.equal((await audit(".b:focus, ::part(x):hover { outline: none; }\n")).findings.length, 0); // ::part is not modelled: conservative
+});
+
 test("per-extension grammar: a top-level parent reference", async () => {
   // Sass: an error. CSS and Less: valid and not modelled, so unexaminable (syntax) but never malformed, and never a finding
   await undecided("&:focus { outline: none; }\n", REASONS.malformed, "f.scss");
@@ -131,6 +142,12 @@ test("per-extension grammar: a top-level parent reference", async () => {
     assert.equal(r.findings.length, 1, file);
     assert.match(r.unexaminable[0], REASONS.syntax, file);
   }
+  // Chromium drops `&-x` and `&b` (a nesting selector is not joined to an identifier); Sass and Less join them
+  for (const head of ["&-x", "&b", ".c&-x"]) await undecided(`a { ${head}:focus { outline: none; } }\n`, REASONS.malformed, "f.css");
+  for (const head of ["&-x:focus", "&b:focus"]) assert.equal((await audit(`a { ${head} { outline: none; } }\n`, "f.less")).unexaminable.some((u) => REASONS.malformed.test(u)), false);
+  // Dart Sass and Less both emit `> &` as invalid CSS: list-safe only in CSS
+  assert.equal((await audit("a { .c:focus, > &:focus { outline: none; } }\n", "f.css")).findings.length, 1);
+  await undecided("a { .c:focus, > &:focus { outline: none; } }\n", REASONS.syntax, "f.less");
   // a leading combinator with &: an error in Sass; valid CSS (Chromium accepts `a { > & {} }`) and valid Less, not modelled
   await undecided("a { > &:focus { outline: none; } }\n", REASONS.malformed, "f.scss");
   for (const file of ["f.css", "f.less"]) {
@@ -156,7 +173,9 @@ test("a list that is invalid at run time suppresses its siblings, with the funct
   for (const file of ["f.css", "f.scss", "f.less"]) {
     await undecided("ns|a, :foo, ::before:first-child, .b:focus { outline: none; }\n", REASONS.syntax, file);
     await undecided(".b:focus, :foo { outline: none; }\n", REASONS.syntax, file);
-    await undecided(".b:focus, :is(::before) { outline: none; }\n", REASONS.syntax, file); // the sibling takes the list-level reason
+    await undecided(".b:focus, :not(::before) { outline: none; }\n", REASONS.syntax, file); // the sibling takes the list-level reason
+    await undecided(".b:focus, :has(:foo) { outline: none; }\n", REASONS.syntax, file);
+    for (const bad of ["::before:hover", "a::before:focus", "::selection:active", "::placeholder:focus-visible"]) await undecided(`.b:focus, ${bad} { outline: none; }\n`, REASONS.syntax, file); // Chromium drops the whole list
     await undecided(".b:focus, :lang(*) { outline: none; }\n", REASONS.syntax, file);
     await undecided(".b:focus, ::before:first-child { outline: none; }\n", REASONS.syntax, file);
   }

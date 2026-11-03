@@ -448,9 +448,9 @@ malformed. The one decided functional form is `:not(:focus-visible)`.
 `selectorFunctional` (valid, not decided), never malformed. `:not() :has() :matches() :host() :host-context() :-webkit-any() :-moz-any()` and `:lang()` are unforgiving: an empty member
 (`:not(,)`, `:not(.a,)`, `:lang(en,)`), an empty argument, `:dir()` and `:dir(1)` are malformed.
 
-**Invalid at run time.** A browser discards the whole list when it holds a pseudo-element inside a functional argument (`:is(::before)`), a bare `:lang(*)`, a pseudo-class
-other than `:hover :active :focus :focus-visible` after a pseudo-element (`::before:first-child`), a namespace prefix it cannot resolve, or an unlisted pseudo-class or
-pseudo-element name. Each of these is valid syntax the detector does not model, so it is `selectorFunctional` or `selectorSyntax` (never `selectorMalformed`), and it leaves its
+**Invalid at run time.** A browser discards the whole list when it holds a pseudo-element inside a functional argument of an unforgiving function (`:not(::before)`), a bare `:lang(*)`, any pseudo-class
+after a non-functional pseudo-element (`::before:first-child`, and also `::before:hover`, `::selection:active`: Chromium drops both; only a functional pseudo-element takes `:hover :active :focus :focus-visible`, as in `::part(x):hover`), a namespace prefix it cannot resolve, or an unlisted pseudo-class or
+pseudo-element name. Inside `:is()` and `:where()` such a member drops only itself (Chromium keeps `:is(::before)`, `:where(:foo)`, `:is(ns|a)`), so there it undecides nothing. Each of these is valid syntax the detector does not model, so it is `selectorFunctional` or `selectorSyntax` (never `selectorMalformed`), and it leaves its
 whole list undecided: no sibling establishes a finding. A valid but unmodelled member that does NOT invalidate the list (a top-level `&` in CSS or Less, a trailing combinator in Less, a
 functional form such as `:is(.a)`, an escape, a placeholder) is the E1 case: it contributes no evidence and does not suppress a finding that another fully decided branch establishes.
 An ordinary list holding a structurally invalid member (`malformed`) is undecided as a whole in every grammar.
@@ -459,11 +459,11 @@ An ordinary list holding a structurally invalid member (`malformed`) is undecide
 
 | Extension | Grammar | Top-level `&` and `.a&` | Empty list member | Trailing combinator (`.a >`) |
 | --- | --- | --- | --- | --- |
-| `.css` | native CSS | valid (`:scope` / nesting selector; also `> &`), not modelled: `selectorSyntax`, E1 | any empty member is malformed | malformed |
+| `.css` | native CSS | valid (`:scope` / nesting selector; also `> &`), not modelled: `selectorSyntax`, E1; but `&-x` and `&b` are malformed (Chromium drops them) | any empty member is malformed | malformed |
 | `.scss`, `.sass` | Sass parent selector | malformed (`&` needs a parent and starts a compound) | leading is malformed; trailing and doubled commas are dropped, so valid | malformed |
-| `.less` | Less | valid and means nothing (also `> &`): `selectorSyntax`, E1 | leading and doubled are malformed; a trailing comma is dropped | dropped by the compiler: `selectorSyntax`, E1 |
+| `.less` | Less | valid and means nothing: `selectorSyntax`, E1; `> &` is emitted as invalid CSS, so it is valid-but-unsupported and undecides its whole list | leading and doubled are malformed; a trailing comma is dropped | dropped by the compiler: `selectorSyntax`, E1 |
 
-In `.scss` a leading combinator combined with `&` (`> &`) is malformed (Dart Sass emits it as invalid CSS); Chromium and Less accept it, so in `.css` and `.less` it is valid and not modelled (`selectorSyntax`, E1). In every grammar a doubled combinator (`.a > > b`), a leading comma and an unbalanced delimiter are malformed. The table is pinned to
+In `.scss` a leading combinator combined with `&` (`> &`) is malformed (Dart Sass emits it as invalid CSS); Chromium accepts it, so in `.css` it is valid and not modelled (`selectorSyntax`, E1); Less accepts it but emits it as invalid CSS, so in `.less` it is valid-but-unsupported and undecides its whole list. In every grammar a doubled combinator (`.a > > b`), a leading comma and an unbalanced delimiter are malformed. The table is pinned to
 Dart Sass 1.77.8 and Less 4.2.0, run in an isolated environment (inputs, outputs and hashes in the ST-09 evidence): Dart Sass rejects top-level `&`, `.a&` and `&&`, accepts a trailing and a doubled comma and rejects a leading one,
 and omits `.a > > .b` and `.a >` as invalid CSS; Less accepts a top-level `&` (it names nothing), normalises `.a >` and `.a,` to `.a`, and rejects `.a > > .b`, a leading comma and a doubled comma. Behavior that is ambiguous or differs between compiler versions is valid-but-unsupported, not decided. (Dart Sass 1.77.8
 rejects `:is(,)` and `:where(.a,)` in `.scss`; they remain valid CSS and are read as valid-but-unsupported.)

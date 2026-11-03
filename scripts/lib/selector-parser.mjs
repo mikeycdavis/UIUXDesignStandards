@@ -124,6 +124,11 @@ export function analyzeSelector(text, options = {}) {
   const n = text.length;
   // Each frame is one list being read: the top level, or the argument of a functional pseudo-class.
   const frames = [newFrame(null, head && hasParent, "list")];
+  // A member a browser rejects discards its whole list, except inside :is() or :where(), which drop only that member (Chromium keeps
+  // `:is(::before)` and `:where(:foo)`): there it is valid and unmatched, so it does not undecide the siblings.
+  const invalidates = () => {
+    if (!frames.some(forgiving)) state.unknownName = true;
+  };
   let i = 0;
   let space = false; // whitespace seen since the last token
 
@@ -204,6 +209,7 @@ export function analyzeSelector(text, options = {}) {
     if (frames.length === 1 && startsCompound) {
       if (frame.elementInCompound) frame.elementBefore = true;
       frame.elementInCompound = false;
+      frame.functionalElement = false;
       if (frame.elementBefore) state.misplaced = true; // a pseudo-element is on the left of a combinator
     }
 
@@ -211,7 +217,7 @@ export function analyzeSelector(text, options = {}) {
       const start = i;
       while (i < n && (isIdentChar(text[i]) || text[i] === "*")) i++;
       if (frame.sawWord || i === start || !(isAlpha(text[start]) || text[start] === "*")) return result("malformed"); // one range per member
-      if (text.slice(start, i) === "*") state.unknownName = true; // a bare `*` is invalid at run time: the browser discards the list
+      if (text.slice(start, i) === "*") invalidates(); // a bare `*` is invalid at run time: the browser discards the list
       frame.sawWord = true;
       frame.compound = true;
       continue;
@@ -270,11 +276,14 @@ export function analyzeSelector(text, options = {}) {
         // (`:scope`, a nesting selector inside a compound, `> &`) and valid Less, which the detector does not model
         if (mode === "sass") return result("malformed");
         state.soft = state.splice = true;
+        // Dart Sass and Less both emit `> &` as invalid CSS, so only CSS (Chromium accepts it) keeps it list-safe
+        if (frame.leading && mode === "less") state.syntax = true;
       }
       frame.compound = true;
       frame.simple.push("&");
       i++;
       if (i < n && (isIdentChar(text[i]) || isNonAscii(text[i]) || text[i] === "\\")) {
+        if (mode === "css") return result("malformed"); // Chromium drops `&-x` and `&b`: a nesting selector is not joined to an identifier
         const suffix = readIdent(text, i);
         if (suffix.bad) return result("malformed");
         if (suffix.escape) state.escape = true;
@@ -303,20 +312,21 @@ export function analyzeSelector(text, options = {}) {
       i = nameEnd.index;
       frame.compound = true;
       const isElement = element || (LEGACY_PSEUDO_ELEMENTS.has(name) && text[i] !== "(");
-      if (!topLevel && isElement) state.unknownName = true; // a pseudo-element inside a function argument invalidates the whole list
+      if (!topLevel && isElement) invalidates(); // a pseudo-element inside a function argument invalidates the whole list (not in :is/:where)
       if (topLevel) {
         if (isElement) {
           if (frame.elementInCompound) state.misplaced = true; // two pseudo-elements in one compound
           frame.elementInCompound = true;
-        } else if (afterElement && !["hover", "active", "focus", "focus-visible"].includes(name)) {
-          state.misplaced = true; // only these pseudo-classes may follow a pseudo-element
+        } else if (afterElement && !(frame.functionalElement && ["hover", "active", "focus", "focus-visible"].includes(name))) {
+          state.misplaced = true; // Chromium drops `::before:hover`; only a functional pseudo-element (`::part(x):hover`) takes these
         }
       }
       if (text[i] === "(") {
         frame.simple.push(":" + name + "()");
         if (element) {
           // a functional pseudo-element (::part(x)): valid, not decided; its argument is skipped
-          state.unknownName = true;
+          invalidates();
+          frame.functionalElement = true;
           if (!push(frames, newFrame(name, false, "opaque"), depthUsed)) return result("bound");
           i++;
           continue;
@@ -328,17 +338,18 @@ export function analyzeSelector(text, options = {}) {
         continue;
       }
       if (element) {
-        if (!nameEnd.escape && !DECIDED_PSEUDO_ELEMENTS.has(name)) state.functional = state.unknownName = true;
+        if (!nameEnd.escape && !DECIDED_PSEUDO_ELEMENTS.has(name)) { state.functional = true; invalidates(); }
         frame.simple.push("::" + name);
       } else {
-        if (!nameEnd.escape && !DECIDED_PSEUDO_CLASSES.has(name) && !LEGACY_PSEUDO_ELEMENTS.has(name)) state.functional = state.unknownName = true;
+        if (!nameEnd.escape && !DECIDED_PSEUDO_CLASSES.has(name) && !LEGACY_PSEUDO_ELEMENTS.has(name)) { state.functional = true; invalidates(); }
         frame.simple.push(":" + name);
       }
       continue;
     }
     if (c === "|") {
-      // a namespace prefix is valid CSS the detector does not model
-      state.syntax = true;
+      // a namespace prefix is valid CSS the detector does not model; inside :is() or :where() it only drops that member
+      if (frames.some(forgiving)) state.functional = true;
+      else state.syntax = true;
       frame.compound = false; // the local name follows
       i++;
       continue;
@@ -398,6 +409,7 @@ function newFrame(fn, leadingCombinatorAllowed, kind) {
     sawWord: false,
     leading: false,
     elementInCompound: false,
+    functionalElement: false,
     elementBefore: false,
   };
 }
@@ -435,7 +447,7 @@ function openFunction(frames, name, text, at, depthUsed, state) {
     if (!push(frames, newFrame(name, false, "list"), depthUsed)) return "bound";
     return i + 2;
   }
-  if (!KNOWN_FUNCTIONS.has(name)) state.unknownName = true;
+  if (!KNOWN_FUNCTIONS.has(name) && !frames.some(forgiving)) state.unknownName = true;
   const kind = name === "dir" ? "dir" : name === "lang" ? "lang" : name === "has" ? "relative" : SELECTOR_LIST_FUNCTIONS.has(name) ? "list" : "opaque";
   const frame = newFrame(name, name === "has", kind === "relative" ? "list" : kind);
   if (!push(frames, frame, depthUsed)) return "bound";

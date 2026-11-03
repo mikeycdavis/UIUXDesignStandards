@@ -119,7 +119,10 @@ test("mutation kills: argument grammars", () => {
   for (const s of [":not(,)", ":not(.a,)", ":has(,)", ":dir()", ":dir(1)", ":dir(a b)", ":matches(,)"]) assert.equal(classifySelector(s), "malformed", s);
   assert.equal(analyzeSelector(":lang(*)").unknownName, true);
   assert.equal(analyzeSelector(":lang(*-en)").unknownName, false);
-  assert.equal(analyzeSelector(":is(::before)").unknownName, true);
+  assert.equal(analyzeSelector(":not(::before)").unknownName, true);
+  assert.equal(analyzeSelector(":is(::before)").unknownName, false); // :is() and :where() drop only the member
+  assert.equal(analyzeSelector(":where(:not(:foo))").unknownName, false);
+  assert.equal(analyzeSelector(":is(:foo) :not(:foo)").unknownName, true);
 });
 
 test("grammar modes: & and a trailing combinator", () => {
