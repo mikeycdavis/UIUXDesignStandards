@@ -219,3 +219,22 @@ test("WPT-driven: forgiving lists drop a member that does not parse; attribute n
   for (const t of [".a:has(.b:has(.c))", ":host(:not(.a .b))", ":host(.a > .b)"]) assert.equal(css(t).unknownName, true, t);
   for (const t of [".a:has(.b)", ":host(:is(.a .b))", ":host(:not(.a))"]) assert.equal(css(t).unknownName, false, t);
 });
+
+test("mutation kills (Q3-Q19): recursive repair keeps evidence, quotes in arguments, has-in-has under :is, host-context, doubled combinators in arguments", () => {
+  const css = (t) => analyzeSelector(t, { mode: "css" });
+  // the repair is recursive: the kept member keeps its own kind (an escape), where dropping the whole member would read as plain functional
+  assert.equal(css(":is(:is(1, .a\\:b))").kind, "escape");
+  // a quoted `)` inside an unmodelled function argument does not close the :is() list
+  assert.equal(css(':is(:foo(")"), 123) x').kind, "functional");
+  assert.equal(css(':is(:foo(")"), 123) >').kind, "malformed");
+  // :has() inside :has() is only dropped, not list-invalidating, when it sits in a forgiving list
+  assert.equal(css(":is(:has(:has(.a)))").unknownName, false);
+  assert.equal(css(":has(:has(.a))").unknownName, true);
+  // :host-context() takes one compound, like :host()
+  assert.equal(css(":host-context(.a .b)").unknownName, true);
+  assert.equal(css(":host-context(.a)").unknownName, false);
+  // a doubled combinator inside a function argument is malformed in every grammar (Dart Sass omits only a whole top-level member)
+  for (const mode of ["css", "sass", "less"]) assert.equal(analyzeSelector(":not(.a > > b)", { mode }).kind, "malformed", mode);
+  // a valid non-ASCII type, class and id name is list-safe
+  for (const t of ["é", ".é", "#é", "a.é"]) assert.deepEqual([css(t).soft, css(t).hard], [true, false], t);
+});
