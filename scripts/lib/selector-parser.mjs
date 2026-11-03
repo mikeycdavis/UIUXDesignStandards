@@ -103,6 +103,60 @@ export function classifySelector(text, options = {}) {
  * list undecided (the caller's job), without that member being malformed.
  */
 export function analyzeSelector(text, options = {}) {
+  const first = analyzeCore(text, options);
+  if (first.kind !== "malformed" || !FORGIVING_OPEN.test(text)) return first;
+  // :is() and :where() drop a member that does not parse (the argument is a forgiving selector list): repair the text without those members
+  // and read it again. Only a defect OUTSIDE every forgiving list stays malformed.
+  const repaired = repairForgiving(text, options);
+  return repaired === text ? first : analyzeCore(repaired, options);
+}
+
+const FORGIVING_OPEN = /:(is|where)\(/i;
+
+/** The text with every member that does not parse removed from each :is() and :where() argument (outermost lists, recursively). */
+function repairForgiving(text, options) {
+  let out = "";
+  let i = 0;
+  for (;;) {
+    const open = text.slice(i).search(FORGIVING_OPEN);
+    if (open < 0) return out + text.slice(i);
+    const argStart = i + open + text.slice(i + open).indexOf("(") + 1;
+    const argEnd = matchingParen(text, argStart);
+    if (argEnd < 0) return out + text.slice(i); // unbalanced: leave it to the reader to refuse
+    const inner = text.slice(argStart, argEnd);
+    const kept = splitHead(inner)
+      .map(([a, b]) => repairForgiving(inner.slice(a, b), options))
+      .filter((member) => member.trim() === "" || analyzeCore(member, options).kind !== "malformed");
+    out += text.slice(i, argStart) + kept.join(",") + ")";
+    i = argEnd + 1;
+  }
+}
+
+/** The index of the parenthesis that closes the one opened just before `from`, or -1. Quotes, escapes and attribute blocks are skipped. */
+function matchingParen(text, from) {
+  let depth = 1;
+  let quote = "";
+  for (let k = from; k < text.length; k++) {
+    const c = text[k];
+    if (c === "\\") k++;
+    else if (quote) { if (c === quote) quote = ""; }
+    else if (c === '"' || c === "'") quote = c;
+    else if (c === "[") {
+      // an attribute block swallows parentheses: `[x=)` does not close anything
+      let q = "";
+      for (k++; k < text.length && (q || text[k] !== "]"); k++) {
+        if (text[k] === "\\") k++;
+        else if (q) { if (text[k] === q) q = ""; }
+        else if (text[k] === '"' || text[k] === "'") q = text[k];
+      }
+      if (k >= text.length) return -1;
+    } else if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return k;
+  }
+  return -1;
+}
+
+function analyzeCore(text, options = {}) {
   const head = options.head === true;
   const hasParent = options.hasParent !== false; // a head with no parent selector: `&` and a leading combinator are invalid
   const depthUsed = options.depthUsed ?? 0;
@@ -128,6 +182,10 @@ export function analyzeSelector(text, options = {}) {
   // `:is(::before)` and `:where(:foo)`): there it is valid and unmatched, so it does not undecide the siblings.
   const invalidates = () => {
     if (!frames.some(forgiving)) state.unknownName = true;
+  };
+  // the argument of :host() and :host-context() is one compound selector: a combinator anywhere inside it (even inside :not()) is invalid
+  const complexInHost = () => {
+    if (frames.some((f) => f.fn === "host" || f.fn === "host-context")) invalidates();
   };
   let i = 0;
   let space = false; // whitespace seen since the last token
@@ -160,6 +218,7 @@ export function analyzeSelector(text, options = {}) {
       continue;
     }
     if (c === ">" || c === "+" || c === "~") {
+      complexInHost();
       if (frame.pending) {
         // two combinators in a row: CSS and Less reject it; Dart Sass omits the member from its output (pinned 1.77.8), keeps its siblings
         if (mode !== "sass" || frames.length !== 1) return result("malformed");
@@ -205,7 +264,10 @@ export function analyzeSelector(text, options = {}) {
     }
 
     // a simple selector starts here: whitespace between two compounds is a descendant combinator
-    if (frame.compound && space && !frame.pending) frame.compound = false;
+    if (frame.compound && space && !frame.pending) {
+      frame.compound = false;
+      complexInHost(); // a descendant combinator
+    }
     space = false;
     const startsCompound = !frame.compound;
     frame.pending = false;
@@ -295,6 +357,8 @@ export function analyzeSelector(text, options = {}) {
     if (c === "[") {
       const end = readAttribute(text, i, options.raw !== true);
       if (end < 0) return result("malformed");
+      // a namespace prefix in an attribute selector (`[ns|a]`): an undeclared prefix is rejected by a browser, so the whole list is undecided
+      if (/^\[\s*(?:\*|[^\s\]|=~^$*]*)\|(?!=)/.test(text.slice(i, end))) state.syntax = true;
       if (afterElement) state.misplaced = true;
       frame.compound = true;
       frame.simple.push("[]");
@@ -448,6 +512,7 @@ function openFunction(frames, name, text, at, depthUsed, state) {
     return i + 2;
   }
   if (!KNOWN_FUNCTIONS.has(name) && !frames.some(forgiving)) state.unknownName = true;
+  if (name === "has" && frames.some((f) => f.fn === "has") && !frames.some(forgiving)) state.unknownName = true; // :has() inside :has() is invalid
   const kind = name === "dir" ? "dir" : name === "lang" ? "lang" : name === "has" ? "relative" : SELECTOR_LIST_FUNCTIONS.has(name) ? "list" : "opaque";
   const frame = newFrame(name, name === "has", kind === "relative" ? "list" : kind);
   if (!push(frames, frame, depthUsed)) return "bound";
@@ -497,6 +562,13 @@ function readAttribute(text, from, allowBlanked) {
     while (i < n && isSpace(text[i])) i++;
   };
   skip();
+  // an optional namespace prefix (`[*|a]`, `[|a]`, `[ns|a]`): valid syntax; the caller marks it as one it does not decide
+  if (text[i] === "*" && text[i + 1] === "|" && text[i + 2] !== "=") i += 2;
+  else if (text[i] === "|" && text[i + 1] !== "=") i += 1;
+  else if (isIdentStart(text[i] ?? "")) {
+    const prefix = readIdent(text, i);
+    if (text[prefix.index] === "|" && text[prefix.index + 1] !== "=") i = prefix.index + 1;
+  }
   if (!isIdentStart(text[i] ?? "")) return -1;
   i = readIdent(text, i).index;
   skip();

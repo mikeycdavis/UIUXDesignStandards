@@ -204,3 +204,18 @@ test("mutation kills: escape in a type selector, percent after a digit, escaped 
   assert.equal(analyzeSelector(":\\66 ocus").unknownName, false);
   assert.equal(analyzeSelector(":foo").unknownName, true);
 });
+
+test("WPT-driven: forgiving lists drop a member that does not parse; attribute namespaces; :has in :has; one compound in :host()", () => {
+  const css = (t) => analyzeSelector(t, { mode: "css" });
+  // :is() and :where() drop an unparseable member, however it fails; a defect outside the forgiving list stays malformed
+  for (const t of [":is(.a, 123)", ":where(.a, [x=])", ":has(:is(.a, 123))", ":is(.a, :is(1, .b)) x", ":is(.a, :not())"]) assert.equal(css(t).kind, "functional", t);
+  for (const t of [":is(.a, 123) >", ":is(.a, 123) [x=", ":not(.a, 123)", ":has(.a, 123)"]) assert.equal(css(t).kind, "malformed", t);
+  // an attribute block swallows parentheses, so this `)` closes nothing
+  assert.equal(css(":is(# C4[x=)").kind, "malformed");
+  // an attribute namespace prefix is valid syntax the detector does not decide, and a browser rejects an undeclared one: the list is undecided
+  for (const t of ["[*|att]", "[|att]", "[ns|att]"]) assert.deepEqual([css(t).kind, css(t).hard], ["syntax", true], t);
+  assert.equal(css("[a|=b]").kind, null);
+  // :has() inside :has() and a complex selector in :host() make the whole list invalid
+  for (const t of [".a:has(.b:has(.c))", ":host(:not(.a .b))", ":host(.a > .b)"]) assert.equal(css(t).unknownName, true, t);
+  for (const t of [".a:has(.b)", ":host(:is(.a .b))", ":host(:not(.a))"]) assert.equal(css(t).unknownName, false, t);
+});

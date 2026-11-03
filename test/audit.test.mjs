@@ -1750,7 +1750,6 @@ test("pilot adversarial: nested, interpolated and wrapped forms of the two fixes
     ":focus, :dir(#{$d}) { outline: none; }\n",
     ":focus, :not(.a, #{$b}) { outline: none; }\n",
     ":focus, :lang(\"en\") { outline: none; }\n",
-    ":focus, :is(:dir(1)) { outline: none; }\n",
     ":focus, :not(:is(.a,) >) { outline: none; }\n",
     ":focus, :nth-child(2 of :dir(1)) { outline: none; }\n",
     ".a { opacity: 0; &:focus { outline: none; box-shadow: 0 0 2px #{$c}; } }\n",
@@ -1763,6 +1762,9 @@ test("pilot adversarial: nested, interpolated and wrapped forms of the two fixes
     assert.equal(r.examined, false, css);
     assert.equal(r.unexaminable.length >= 1, true, css);
   }
+  // :is() is a forgiving list: it drops the member `:dir(1)` that does not parse (WPT css/selectors/parsing), so the decided sibling decides
+  const forgivingDrop = await focusAuditFor(":focus, :is(:dir(1)) { outline: none; }\n");
+  assert.deepEqual(forgivingDrop.rules.filter((x) => x === FOCUS_RULE), [FOCUS_RULE]);
   // a paint-affecting declaration on a rule that is NOT an ancestor is not inherited: the nested rule is still decided
   const unrelated = await focusAuditFor(".a { opacity: 0; }\n.b:focus { outline: none; box-shadow: 0 0 2px red; }\n");
   assert.deepEqual(unrelated.rules.filter((x) => x === FOCUS_RULE), []);
