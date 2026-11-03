@@ -15,7 +15,7 @@ import { LIMITS, UNKNOWN, OVER_CAP, TOO_DEEP, composeBounded, splitHead, classif
  *   body        the text the block OWNS - child blocks blanked - so a declaration, and an unknown
  *               span within it, belongs to exactly one block.
  */
-export function parseBlocks(text, rawText = text) {
+export function parseBlocks(text, rawText = text, mode = "sass") {
   const budget = { composedBytes: 0 }; // the stylesheet's composed-selector total, spent in source order
   const frames = [];
   const stack = [];
@@ -115,7 +115,7 @@ export function parseBlocks(text, rawText = text) {
         // the head with `@at-root` blanked keeps the offsets of the raw text, so each part lines up with its source
         const head = selector.replace(/@at-root/i, "        ");
         composed = compose(head, ctx.parents, true);
-        reasons = branchReasons(composed, head, rawText.slice(frame.selStart, frame.open).replace(/@at-root/i, "        "), ctx.parents.length, [null], depth, hasParent);
+        reasons = branchReasons(composed, head, rawText.slice(frame.selStart, frame.open).replace(/@at-root/i, "        "), ctx.parents.length, [null], depth, hasParent, mode);
         childCtx = { parents: composed, reset: false, reasons };
       }
     } else if (atRule !== null && ROOT_EMITTED_AT_RULES.has(atRule.replace(/^-[a-z]+-/, ""))) {
@@ -141,7 +141,7 @@ export function parseBlocks(text, rawText = text) {
       childCtx = ctx;
     } else {
       composed = compose(selector, ctx.parents, ctx.reset);
-      reasons = branchReasons(composed, selector, rawText.slice(frame.selStart, frame.open), ctx.parents.length, ctx.reasons, depth, hasParent);
+      reasons = branchReasons(composed, selector, rawText.slice(frame.selStart, frame.open), ctx.parents.length, ctx.reasons, depth, hasParent, mode);
       childCtx = { parents: composed, reset: false, reasons };
     }
     // work is bounded: a rule nested deeper than the depth limit is not composed at all
@@ -215,6 +215,19 @@ function headPartReason(rawPart) {
 }
 
 /**
+ * Whether a list with empty members is invalid, by the file's grammar (`empty[k]` says member k is empty). CSS rejects any empty
+ * member. Dart Sass drops a trailing or doubled comma and rejects a leading one; Less also drops a trailing one but rejects a
+ * leading or doubled one (pinned compilers: docs/integration-contract.md section 4.1).
+ */
+function emptyMemberInvalid(empty, mode) {
+  if (!empty.some(Boolean)) return false;
+  if (mode === "css") return true;
+  if (empty[0]) return true;
+  if (mode === "sass") return false;
+  return empty.slice(0, -1).some(Boolean); // less: only the last member may be empty
+}
+
+/**
  * The head-written reason of every composed branch: "bound", "malformed", "interpolation", "comment" or null.
  * Branch k is part Math.floor(k / parents) crossed with parent k % parents (composeBounded's order), so a part's
  * reason is replicated across its parent compositions and a parent's across its parts.
@@ -222,10 +235,10 @@ function headPartReason(rawPart) {
  * A structurally invalid part (an empty list member, a misplaced `&`, a trailing combinator) is "malformed"; the
  * browser discards a selector list that holds one, so it makes every branch of the rule undecided.
  */
-function branchReasons(composed, resolvedHead, rawHead, parentCount, parentReasons, depth, hasParent) {
+function branchReasons(composed, resolvedHead, rawHead, parentCount, parentReasons, depth, hasParent, mode) {
   if (composed.length === 1 && (composed[0].includes(OVER_CAP) || composed[0].includes(TOO_DEEP))) return ["bound"];
   const members = splitHead(resolvedHead);
-  if (resolvedHead.trim().length > 0 && members.length > 1 && members.some(([a, b]) => resolvedHead.slice(a, b).trim() === "")) {
+  if (resolvedHead.trim().length > 0 && members.length > 1 && emptyMemberInvalid(members.map(([a, b]) => resolvedHead.slice(a, b).trim() === ""), mode)) {
     return composed.map(() => "malformed");
   }
   const ranges = members.filter(([a, b]) => resolvedHead.slice(a, b).trim().length > 0);
@@ -234,12 +247,12 @@ function branchReasons(composed, resolvedHead, rawHead, parentCount, parentReaso
     // a comment makes the member's meaning unknowable, but not its STRUCTURE: the structure view pads it with spaces,
     // which cannot create a defect, so a defect elsewhere in the same member (`[x=] a/**/b`) is still malformed
     if (written === "comment") {
-      const padded = classifySelector(resolvedHead.slice(a, b), { head: true, hasParent, depthUsed: depth });
+      const padded = classifySelector(resolvedHead.slice(a, b), { head: true, hasParent, depthUsed: depth, mode });
       return padded === "malformed" ? "malformed" : written;
     }
     if (written !== null) return written;
     // the RAW part: a quoted attribute value is still a quoted value there (the structure view blanks it)
-    const shape = classifySelector(withoutLeadingComments(rawHead.slice(a, b)), { head: true, hasParent, raw: true, depthUsed: depth });
+    const shape = classifySelector(withoutLeadingComments(rawHead.slice(a, b)), { head: true, hasParent, raw: true, depthUsed: depth, mode });
     return shape === "malformed" || shape === "bound" ? shape : null;
   });
   if (composed.length === ranges.length * parentCount) {

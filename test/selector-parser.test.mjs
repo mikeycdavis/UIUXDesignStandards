@@ -109,12 +109,36 @@ test("mutation kills: byte length, saturating multiply, exact stylesheet budget"
 });
 
 test("mutation kills: argument grammars", () => {
-  for (const s of [":is(.a,,.b)", ":is(,.a)", ":lang(n odd)", ":lang(en,)", ":dir()", ":nth-of-type(2n of .a)", "[a~b]", "[a~bc]", "[a^]", ":foo(\"x)", ":nth-child(2n+)"]) {
+  for (const s of [":not(.a,,.b)", ":not(,.a)", ":lang(n odd)", ":lang(en,)", ":dir()", ":nth-of-type(2n of .a)", "[a~b]", "[a~bc]", "[a^]", ":foo(\"x)", ":nth-child(2n+)"]) {
     assert.equal(classifySelector(s), "malformed", s);
   }
   assert.equal(classifySelector(".\u00e9:focus"), "syntax");
   assert.equal(classifySelector("\u00e9:focus"), "syntax");
   assert.equal(classifySelector(":lang(en, fr)"), "functional");
+  for (const s of [":is(.a,,.b)", ":is(,.a)", ":is(,)", ":is(.a,)", ":where(.a,)", ":dir(x)", ":is()"]) assert.equal(classifySelector(s), "functional", s);
+  for (const s of [":not(,)", ":not(.a,)", ":has(,)", ":dir()", ":dir(1)", ":dir(a b)", ":matches(,)"]) assert.equal(classifySelector(s), "malformed", s);
+  assert.equal(analyzeSelector(":lang(*)").unknownName, true);
+  assert.equal(analyzeSelector(":lang(*-en)").unknownName, false);
+  assert.equal(analyzeSelector(":is(::before)").unknownName, true);
+});
+
+test("grammar modes: & and a trailing combinator", () => {
+  const a = (t, o) => analyzeSelector(t, o);
+  for (const [mode, kind, soft] of [["sass", "malformed", false], ["css", "syntax", true], ["less", "syntax", true]]) {
+    for (const t of ["&:focus", ".a&", "&&"]) {
+      const r = a(t, { head: true, hasParent: false, mode });
+      assert.equal(r.kind, kind, mode + t);
+      assert.equal(r.soft, soft, mode + t);
+    }
+    assert.equal(a("> &", { head: true, hasParent: true, mode }).kind, "malformed", mode);
+    assert.equal(a("&:focus", { head: true, hasParent: true, mode }).kind, null, mode);
+  }
+  assert.equal(a(".a >", { mode: "less" }).kind, "syntax");
+  assert.equal(a(".a >", { mode: "less" }).soft, true);
+  assert.equal(a(".a > > b", { mode: "less" }).kind, "malformed");
+  for (const mode of ["css", "sass"]) assert.equal(a(".a >", { mode }).kind, "malformed", mode);
+  assert.equal(a(".a:foo &", { head: true, hasParent: false, mode: "css" }).soft, false); // another unlisted form: not list-safe
+  assert.equal(a("ns|a", {}).soft, false);
 });
 
 test("mutation kills: a head with no parent, and a leading combinator with &", () => {

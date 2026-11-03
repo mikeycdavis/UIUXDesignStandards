@@ -78,15 +78,18 @@ test("P2 (ancestor): a nested property block makes its owner and every rule nest
 });
 
 test("P2 (trailing combinator): a list holding a structurally invalid member produces no finding", async () => {
-  for (const head of [":focus, :not(.a) >", ":focus >", ":focus,", ", :focus", ":focus >> .a", ":focus, > .a", ":focus,, .a", "> :focus"]) {
+  for (const head of [":focus, :not(.a) >", ":focus >", ", :focus", ":focus >> .a", ":focus, > .a", "> :focus"]) {
     await undecided(`${head} { outline: none; }\n`, REASONS.malformed);
   }
+  // CSS rejects any empty member; Dart Sass drops a trailing or doubled comma (pinned compiler evidence)
+  for (const head of [":focus,", ":focus,, .a", ", :focus"]) await undecided(`${head} { outline: none; }\n`, REASONS.malformed, "f.css");
+  for (const head of [":focus,", ":focus,, .a"]) assert.equal((await audit(`${head} { outline: none; }\n`)).findings.length, 1, head);
   // the same members, valid, are decided
   for (const head of [":focus, :not(.a)", ":focus, .a > .b"]) assert.equal((await audit(`${head} { outline: none; }\n`)).findings.length, 1, head);
 });
 
 test("malformed delimiters, quotes and attributes", async () => {
-  for (const head of [":focus[", ":focus[a", ":focus[a=]", ":focus[=x]", ":focus:not(", ":focus)", ":focus:not(.a", ":focus:is(", ":focus:nth-child()", ":focus:nth-child(2n+)", ":focus:dir(x)", ":focus:has(>)", ":focus.", ":focus#", ":focus:::before"]) {
+  for (const head of [":focus[", ":focus[a", ":focus[a=]", ":focus[=x]", ":focus:not(", ":focus)", ":focus:not(.a", ":focus:is(", ":focus:nth-child()", ":focus:nth-child(2n+)", ":focus:dir()", ":focus:has(>)", ":focus.", ":focus#", ":focus:::before"]) {
     await undecided(`${head} { outline: none; }\n`, REASONS.malformed);
   }
 });
@@ -98,6 +101,70 @@ test("valid but unsupported is not malformed", async () => {
   assert.equal(f.findings.length, 1);
   assert.match(f.unexaminable[0], REASONS.functional);
   await undecided(":focus, ns|a { outline: none; }\n", REASONS.syntax);
+});
+
+test("forgiving lists and :dir(x) are valid-but-unsupported, never malformed", async () => {
+  for (const arg of [":is(,)", ":is(.a,)", ":where(.a,)", ":dir(x)", ":is(.a,,.b)"]) {
+    const alone = await audit(`:focus${arg} { outline: none; }\n`);
+    assert.deepEqual(alone.findings, [], arg);
+    assert.match(alone.unexaminable[0], REASONS.functional, arg);
+    // a decided sibling still decides (E1)
+    const beside = await audit(`:focus, .b${arg} { outline: none; }\n`);
+    assert.equal(beside.findings.length, 1, arg);
+    assert.match(beside.unexaminable[0], REASONS.functional, arg);
+  }
+  // unforgiving lists stay malformed
+  for (const arg of [":not(,)", ":not(.a,)", ":has(,)", ":dir()", ":lang(en,)"]) await undecided(`:focus${arg} { outline: none; }\n`, REASONS.malformed);
+});
+
+test("per-extension grammar: a top-level parent reference", async () => {
+  // Sass: an error. CSS and Less: valid and not modelled, so unexaminable (syntax) but never malformed, and never a finding
+  await undecided("&:focus { outline: none; }\n", REASONS.malformed, "f.scss");
+  for (const head of ["&:focus", ".a&:focus", "&&:focus", "& &:focus"]) {
+    await undecided(`${head} { outline: none; }\n`, REASONS.syntax, "f.css");
+    await undecided(`${head} { outline: none; }\n`, REASONS.syntax, "f.less");
+  }
+  for (const head of [".a&:focus", "&&:focus"]) await undecided(`${head} { outline: none; }\n`, REASONS.malformed, "f.scss");
+  // E1: the unmodelled but valid member does not suppress a sibling decided by another branch
+  for (const file of ["f.css", "f.less"]) {
+    const r = await audit("&:focus, .b:focus { outline: none; }\n", file);
+    assert.equal(r.findings.length, 1, file);
+    assert.match(r.unexaminable[0], REASONS.syntax, file);
+  }
+  // a leading combinator with & is invalid in every grammar
+  for (const file of ["f.css", "f.scss", "f.less"]) await undecided("a { > &:focus { outline: none; } }\n", REASONS.malformed, file);
+});
+
+test("per-extension grammar: empty list members and trailing combinators", async () => {
+  // Less drops a trailing comma and a trailing combinator, rejects a leading or doubled comma
+  assert.equal((await audit("a, .b:focus, { outline: none; }\n", "f.less")).findings.length, 1);
+  await undecided(".b:focus,, a { outline: none; }\n", REASONS.malformed, "f.less");
+  await undecided(", .b:focus { outline: none; }\n", REASONS.malformed, "f.less");
+  await undecided(".b:focus > { outline: none; }\n", REASONS.syntax, "f.less");
+  const beside = await audit(".c:focus, .b:focus > { outline: none; }\n", "f.less");
+  assert.equal(beside.findings.length, 1);
+  assert.match(beside.unexaminable[0], REASONS.syntax);
+  await undecided(".b:focus > > a { outline: none; }\n", REASONS.malformed, "f.less");
+  for (const file of ["f.css", "f.scss"]) await undecided(".b:focus > { outline: none; }\n", REASONS.malformed, file);
+});
+
+test("a list that is invalid at run time suppresses its siblings, with the functional or syntax reason, never malformed", async () => {
+  for (const file of ["f.css", "f.scss", "f.less"]) {
+    await undecided("ns|a, :foo, ::before:first-child, .b:focus { outline: none; }\n", REASONS.syntax, file);
+    await undecided(".b:focus, :foo { outline: none; }\n", REASONS.syntax, file);
+    await undecided(".b:focus, :is(::before) { outline: none; }\n", REASONS.syntax, file); // the sibling takes the list-level reason
+    await undecided(".b:focus, :lang(*) { outline: none; }\n", REASONS.syntax, file);
+    await undecided(".b:focus, ::before:first-child { outline: none; }\n", REASONS.syntax, file);
+  }
+});
+
+test("a malformed selector never takes its reason from the declarations (outline evidence is read last)", async () => {
+  for (const file of ["f.css", "f.scss", "f.less"]) {
+    await undecided(":focus >> a { outline: var(--x); }\n", REASONS.malformed, file);
+    await undecided(":focus >> a { outline: none; outline: var(--x); }\n", REASONS.malformed, file);
+    const bound = Array.from({ length: 257 }, (_, i) => `.c${i}`).join(",");
+    await undecided(`${bound}, :focus { outline: var(--x); }\n`, REASONS.bound, file);
+  }
 });
 
 test("composed branches: 256 are read, 257 are bound, across a list and across nesting", async () => {
@@ -185,19 +252,19 @@ test("E1: an escape contributes no evidence and is never decoded; it does not su
   // an escape-only list: nothing decides, and an escaped spelling of focus is not read as focus
   for (const head of [".a\\+b", ".\\66 ocus", ":\\66 ocus"]) await undecided(`${head} { outline: none; }\n`, ESC);
   // a malformed member still undecides the whole list, escape or not
-  await undecided(".a\\+b, :focus-visible, { outline: none; }\n", REASONS.malformed);
+  await undecided(".a\\+b, :focus-visible, { outline: none; }\n", REASONS.malformed, "f.css");
 });
 
 test("reason precedence: parserBound, selectorMalformed, comment/interpolation, escape/placeholder, functional/syntax", async () => {
   const list = (n) => Array.from({ length: n }, (_, i) => `.c${i}`).join(",");
   await undecided(`${list(256)}, :focus, { outline: none; }\n`, REASONS.bound); // bound beats malformed
-  await undecided("a/**/b, :focus, { outline: none; }\n", REASONS.malformed); // malformed beats comment
+  await undecided("a/**/b, :focus, { outline: none; }\n", REASONS.malformed, "f.css"); // malformed beats comment
   await undecided("a/**/.a\\+b:focus { outline: none; }\n", /comment inside/); // comment beats escape
   await undecided("#{$x}.a\\+b:focus { outline: none; }\n", REASONS.interpolation); // interpolation beats escape
   await undecided(".a\\+b%ph:focus { outline: none; }\n", /CSS escape/); // escape beats placeholder
   await undecided(":focus:is(.a) ns|a { outline: none; }\n", REASONS.functional); // functional beats syntax
   // a rule beneath a malformed parent stays malformed, even with its own comment
-  await undecided("a, { .b/**/.c:focus { outline: none; } }\n", REASONS.malformed);
+  await undecided("a, { .b/**/.c:focus { outline: none; } }\n", REASONS.malformed, "f.css");
   // valid-but-unsupported is never promoted to malformed
   for (const head of [":foo", ":focus:is(.a)", "ns|a:focus", ".x::before:first-child:focus"]) {
     const r = await audit(`${head} { outline: none; }\n`);

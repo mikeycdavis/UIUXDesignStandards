@@ -87,6 +87,8 @@ const isNonAscii = (c) => c > "\u007f";
  *                   leading combinator is allowed (a nested rule).
  * options.hasParent false for a head with no parent selector (the stylesheet root, or after @at-root): `&` and a leading
  *                   combinator are then invalid.
+ * options.mode      the grammar of the file: "css" (native CSS), "sass" (Sass parent-selector grammar, the default) or "less"
+ *                   (Less). It decides only the forms the three disagree on (see docs/integration-contract.md section 4.1).
  * options.raw       true for source text, where a quoted value is still a quoted value; false for text from the structure
  *                   view, where it is blanked to two or more spaces.
  * options.depthUsed blocks already open around this selector; functional-argument nesting adds to it.
@@ -104,8 +106,11 @@ export function analyzeSelector(text, options = {}) {
   const head = options.head === true;
   const hasParent = options.hasParent !== false; // a head with no parent selector: `&` and a leading combinator are invalid
   const depthUsed = options.depthUsed ?? 0;
-  const state = { functional: false, syntax: false, misplaced: false, unknownName: false, escape: false, placeholder: false };
-  const result = (kind) => ({ kind, unknownName: state.unknownName });
+  const mode = options.mode ?? "sass";
+  // parentRef: a valid form the detector does not model (a top-level `&` in CSS or Less). `soft` means that is the ONLY reason the
+  // selector is unlisted, so it does not make the browser discard the rest of its list.
+  const state = { functional: false, syntax: false, misplaced: false, unknownName: false, escape: false, placeholder: false, soft: false };
+  const result = (kind) => ({ kind, unknownName: state.unknownName, soft: kind === "syntax" && state.soft && !state.syntax && !state.misplaced });
   if (text.includes(OVER_CAP) || text.includes(TOO_DEEP) || byteLength(text) > LIMITS.headBytes) return result("bound");
   if (text.includes(UNKNOWN)) {
     state.unknownName = unknownInsideParens(text); // an unknowable function argument may be invalid
@@ -159,7 +164,8 @@ export function analyzeSelector(text, options = {}) {
       continue;
     }
     if (c === ",") {
-      if (frame.pending || frame.memberStart) return result("malformed"); // an empty member, or a trailing combinator
+      if (frame.pending) return result("malformed"); // a trailing combinator
+      if (frame.memberStart && !forgiving(frame)) return result("malformed"); // an empty member
       if (frames.length === 1 || frame.kind === "dir") return result("malformed"); // a head part or branch is one member
       frame.memberStart = true;
       frame.compound = false;
@@ -173,7 +179,8 @@ export function analyzeSelector(text, options = {}) {
     }
     if (c === ")") {
       if (frames.length === 1) return result("malformed"); // an unbalanced close
-      if (frame.pending || frame.memberStart) return result("malformed"); // `:not()`, `:not(.a >)`, `:lang(en,)`
+      if (frame.pending) return result("malformed"); // `:not(.a >)`
+      if (frame.memberStart && !forgiving(frame)) return result("malformed"); // `:not()`, `:not(,)`, `:lang(en,)`; `:is(,)` is forgiving
       if (frame.kind === "dir" && !frame.sawWord) return result("malformed");
       const decided = frame.kind === "list" && frame.fn === "not" && frame.members === 1 && frame.simple.length === 1 && frame.simple[0] === ":focus-visible";
       if (!decided) state.functional = true;
@@ -201,6 +208,7 @@ export function analyzeSelector(text, options = {}) {
       const start = i;
       while (i < n && (isIdentChar(text[i]) || text[i] === "*")) i++;
       if (frame.sawWord || i === start || !(isAlpha(text[start]) || text[start] === "*")) return result("malformed"); // one range per member
+      if (text.slice(start, i) === "*") state.unknownName = true; // a bare `*` is invalid at run time: the browser discards the list
       frame.sawWord = true;
       frame.compound = true;
       continue;
@@ -209,7 +217,7 @@ export function analyzeSelector(text, options = {}) {
       const start = i;
       while (i < n && isIdentChar(text[i])) i++;
       const word = text.slice(start, i).toLowerCase();
-      if (frame.sawWord || (word !== "ltr" && word !== "rtl")) return result("malformed");
+      if (frame.sawWord || !isIdentStart(word[0] ?? "")) return result("malformed"); // any one identifier is valid; only ltr and rtl mean something
       frame.sawWord = true;
       frame.compound = true;
       continue;
@@ -254,7 +262,13 @@ export function analyzeSelector(text, options = {}) {
     }
     if (c === "&") {
       // the parent selector: only in a head, and only at the start of a compound; `&-suffix` joins an identifier
-      if (!head || !hasParent || frame.compound || frame.leading) return result("malformed");
+      if (frame.leading) return result("malformed");
+      if (!head || !hasParent || frame.compound) {
+        // no parent to name, or not at the start of a compound: an error in Sass, but valid CSS (`:scope`, or a nesting
+        // selector inside a compound) and valid Less, which the detector does not model
+        if (mode === "sass") return result("malformed");
+        state.soft = true;
+      }
       frame.compound = true;
       frame.simple.push("&");
       i++;
@@ -287,6 +301,7 @@ export function analyzeSelector(text, options = {}) {
       i = nameEnd.index;
       frame.compound = true;
       const isElement = element || (LEGACY_PSEUDO_ELEMENTS.has(name) && text[i] !== "(");
+      if (!topLevel && isElement) state.unknownName = true; // a pseudo-element inside a function argument invalidates the whole list
       if (topLevel) {
         if (isElement) {
           if (frame.elementInCompound) state.misplaced = true; // two pseudo-elements in one compound
@@ -340,12 +355,17 @@ export function analyzeSelector(text, options = {}) {
 
   if (frames.length !== 1) return result("malformed"); // an unclosed parenthesis
   const top = frames[0];
-  if (top.pending || top.memberStart) return result("malformed"); // a trailing combinator, or nothing at all
+  if (top.memberStart) return result("malformed"); // nothing at all
+  if (top.pending) {
+    // a trailing combinator: invalid CSS and an error in Sass, but Less drops it (`.a >` compiles to `.a`)
+    if (mode !== "less") return result("malformed");
+    state.soft = true;
+  }
 
   if (state.escape) return result("escape");
   if (state.placeholder) return result("placeholder");
   if (state.functional) return result("functional");
-  if (state.misplaced || state.syntax) return result("syntax");
+  if (state.misplaced || state.syntax || state.soft) return result("syntax");
   return result(null);
 }
 
@@ -359,6 +379,9 @@ function unknownInsideParens(text) {
   }
   return false;
 }
+
+/** An argument list that drops an invalid or empty member instead of discarding the whole selector (`:is`, `:where`). */
+const forgiving = (frame) => frame.kind === "list" && (frame.fn === "is" || frame.fn === "where");
 
 function newFrame(fn, leadingCombinatorAllowed, kind) {
   return {

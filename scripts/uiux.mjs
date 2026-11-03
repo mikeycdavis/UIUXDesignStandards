@@ -361,6 +361,9 @@ const KEY_HANDLER = /(\bon:?key(down|up|press)\b|\bv-on:key|@key(down|up|press)\
 
 const MARKUP_EXTENSIONS = new Set([".html", ".htm", ".vue", ".svelte", ".jsx", ".tsx"]);
 const STYLE_EXTENSIONS = new Set([".css", ".scss", ".less"]);
+// The selector grammar each extension is read under (docs/integration-contract.md section 4.1). `.sass` is the indented syntax:
+// it is not scanned, because the block scanner reads braces, but its parent-selector grammar is the Sass one.
+const GRAMMAR_MODE = { ".css": "css", ".scss": "sass", ".sass": "sass", ".less": "less" };
 
 /**
  * Resolve SCSS interpolation spans (`#{ ... }`) without changing the text's length or line structure.
@@ -1258,7 +1261,8 @@ export const DETECTORS = [
       // closed list of decided forms above; whatever is off the list is recorded, never decided.
       // Sass interpolation is read only in .scss; in CSS and Less it is not valid, and every span is unknown
       const resolved = resolveInterpolation(text, file.views.sourceOf, file.text, file.ext === ".scss");
-      const nodes = readBlockTree(resolved, file.text);
+      const mode = GRAMMAR_MODE[file.ext] ?? "sass";
+      const nodes = readBlockTree(resolved, file.text, mode);
       // A control directive or @include inside a rule may change its declarations, and parseBlocks has
       // blanked it from the rule's own body: every rule that encloses one is not decided as a whole.
       const enclosesOpaque = new Set();
@@ -1313,11 +1317,11 @@ export const DETECTORS = [
         // a decided branch still decides beside an off-list one.
         // (a malformed member invalidates the WHOLE list: the browser discards the rule)
         // (a branch whose head holds an interpolation or comment is padding-damaged and already off the list on its own)
-        const analysis = node.composed.map((selector) => analyzeSelector(selector, { depthUsed: node.depth }));
+        const analysis = node.composed.map((selector) => analyzeSelector(selector, { depthUsed: node.depth, mode }));
         // a branch whose head holds an interpolation or comment is padding-damaged and judged on its own
         const listMalformed = analysis.some((a, k) => (node.reasons[k] ?? a.kind) === "malformed");
         // (unlisted syntax - a pseudo-element out of place, a namespace, a non-ASCII name - is discarded by a browser too)
-        const listUnknown = analysis.some((a, k) => a.unknownName || (a.kind === "syntax" && !node.reasons[k]));
+        const listUnknown = analysis.some((a, k) => a.unknownName || (a.kind === "syntax" && !a.soft && !node.reasons[k]));
         // the precedence: parserBound, selectorMalformed, then a value that is unknowable (comment, interpolation), then
         // a form that is valid but not decided
         const reasonOf = (b, k) => {
@@ -1352,7 +1356,8 @@ export const DETECTORS = [
           continue;
         }
         if (outline.reason !== undefined) {
-          note(outline.reason);
+          // a selector that is oversized or malformed is reported as that, whatever the declarations say
+          note(offList.find((r) => r === UNEXAMINABLE_REASONS.parserBound || r === UNEXAMINABLE_REASONS.selectorMalformed) ?? outline.reason);
           continue;
         }
         if (!outline.removes) {
