@@ -1321,7 +1321,9 @@ export const DETECTORS = [
         // a branch whose head holds an interpolation or comment is padding-damaged and judged on its own
         const listMalformed = analysis.some((a, k) => (node.reasons[k] ?? a.kind) === "malformed");
         // (unlisted syntax - a pseudo-element out of place, a namespace, a non-ASCII name - is discarded by a browser too)
-        const listUnknown = analysis.some((a, k) => a.unknownName || node.reasons[k] === "hardsyntax" || (a.hard && (!node.reasons[k] || node.reasons[k] === "syntax")));
+        // (native CSS has no interpolation, placeholder or comment-as-padding: a stylesheet that holds one is discarded whole by a browser)
+        const cssOnly = (a, k) => mode === "css" && (node.reasons[k] === "comment" || node.reasons[k] === "interpolation" || a.kind === "interpolation" || a.kind === "placeholder");
+        const listUnknown = analysis.some((a, k) => a.unknownName || cssOnly(a, k) || node.reasons[k] === "hardsyntax" || (a.hard && (!node.reasons[k] || node.reasons[k] === "syntax")));
         // the precedence: parserBound, selectorMalformed, then a value that is unknowable (comment, interpolation), then
         // a form that is valid but not decided
         const reasonOf = (b, k) => {

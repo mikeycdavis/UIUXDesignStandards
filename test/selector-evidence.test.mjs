@@ -156,12 +156,12 @@ test("per-extension grammar: a top-level parent reference", async () => {
   // Chromium drops `&-x` and `&b` (a nesting selector is not joined to an identifier); Sass and Less join them
   for (const head of ["&-x", "&b", ".c&-x"]) await undecided(`a { ${head}:focus { outline: none; } }\n`, REASONS.malformed, "f.css");
   for (const head of ["&-x:focus", "&b:focus"]) assert.equal((await audit(`a { ${head} { outline: none; } }\n`, "f.less")).unexaminable.some((u) => REASONS.malformed.test(u)), false);
-  // `> &` is accepted by Chromium and by pinned Less 4.2.0 (emitted as `> .a`): valid, not modelled, and a decided sibling decides (E1)
-  for (const file of ["f.css", "f.less"]) {
-    const r = await audit("a { .c:focus, > &:focus { outline: none; } }\n", file);
-    assert.equal(r.findings.length, 1, file);
-    assert.match(r.unexaminable[0], REASONS.syntax, file);
-  }
+  // `> &`: valid CSS nesting (all three engines keep it), so a decided sibling decides (E1) in .css. Pinned Less 4.2.0 accepts it but emits it flat
+  // as `> .a` (probe-r6-output.json), a selector every browser discards whole: valid-but-unsupported, never malformed, and the list is undecided
+  const css = await audit("a { .c:focus, > &:focus { outline: none; } }\n", "f.css");
+  assert.equal(css.findings.length, 1);
+  assert.match(css.unexaminable[0], REASONS.syntax);
+  await undecided("a { .c:focus, > &:focus { outline: none; } }\n", REASONS.syntax, "f.less");
   // a leading combinator with &: an error in Sass; valid CSS (Chromium accepts `a { > & {} }`) and valid Less, not modelled
   await undecided("a { > &:focus { outline: none; } }\n", REASONS.malformed, "f.scss");
   for (const file of ["f.css", "f.less"]) {
@@ -418,5 +418,14 @@ test("a valid non-ASCII name is unsupported but list-safe: no evidence of its ow
     assert.match(beside.unexaminable[0], REASONS.syntax, file);
     // a non-ASCII pseudo-class NAME is an unlisted pseudo-class, which a browser discards whole
     await undecided(":focus, :\u00e9 { outline: none; }\n", REASONS.syntax, file);
+  }
+});
+
+test("native CSS has no interpolation, placeholder or comment padding: a list holding one is discarded by a browser, so no sibling decides", async () => {
+  for (const member of ["#{$x}", "%ph", "a/**/b"]) {
+    await undecided(`${member}, :focus { outline: none; }\n`, /interpolation|placeholder|comment|closed list/, "f.css");
+    await undecided(`:focus, ${member} { outline: none; }\n`, /interpolation|placeholder|comment|closed list/, "f.css");
+    // in Sass the same member is resolved by the compiler, and the decided sibling decides (E1)
+    assert.equal((await audit(`:focus, ${member} { outline: none; }\n`, "f.scss")).findings.length, 1, member);
   }
 });

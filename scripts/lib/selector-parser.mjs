@@ -340,7 +340,10 @@ function analyzeCore(text, options = {}) {
         // no parent to name, not at the start of a compound, or after a leading combinator: an error in Sass, but valid CSS
         // (`:scope`, a nesting selector inside a compound, `> &`) and valid Less, which the detector does not model
         if (mode === "sass") return result("malformed");
-        state.soft = state.splice = true; // `> &` is accepted by Chromium, Less and CSS alike: valid, not modelled
+        state.soft = state.splice = true;
+        // `> &` is valid in CSS nesting (Chromium, Firefox and WebKit keep it) and valid Less, but pinned Less 4.2.0 emits it FLAT, as a selector that
+        // starts with a combinator (`> .a`), which a browser discards whole: so in Less it is valid-but-unsupported and the list is undecided
+        if (frame.leading && mode === "less") state.syntax = true;
       }
       frame.compound = true;
       frame.simple.push("&");
