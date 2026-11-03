@@ -191,6 +191,21 @@ test("a parent reference spliced mid-compound is not composed as text: CSS and L
   await undecided(".p { :focus&, :focus { outline: none; } }\n", REASONS.malformed, "f.scss");
 });
 
+test("mutation kills: splice flags beside other syntax, and Less rewriting under a trailing combinator", async () => {
+  // a spliced parent reference does not hide a browser-rejected member of the same list
+  for (const file of ["f.css", "f.less"]) {
+    const r = await audit(".p { ns|a&, :focus { outline: none; } }\n", file);
+    assert.deepEqual(r.findings, [], file);
+    assert.equal(r.unexaminable.length >= 1, true, file);
+  }
+  // Less rewrites a parent that ends in a combinator: a child that leads with one is not read as a doubled combinator
+  await undecided(".p > { + .c:focus { outline: none; } }\n", REASONS.syntax, "f.less");
+  await undecided(".p > { + .c:focus { outline: none; } }\n", REASONS.malformed, "f.css");
+  // an oversized functional nesting in an ancestor outranks a comment in the rule that holds the outline
+  const deep = ":is(".repeat(31) + ".b" + ")".repeat(31);
+  await undecided(`.p { ${deep} { :focus/**/a { outline: none; } } }\n`, REASONS.bound, "f.css");
+});
+
 test("a malformed selector never takes its reason from the declarations (outline evidence is read last)", async () => {
   for (const file of ["f.css", "f.scss", "f.less"]) {
     await undecided(":focus >> a { outline: var(--x); }\n", REASONS.malformed, file);

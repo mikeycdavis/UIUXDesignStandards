@@ -140,6 +140,8 @@ test("grammar modes: & and a trailing combinator", () => {
   for (const mode of ["css", "sass"]) assert.equal(a(".a >", { mode }).kind, "malformed", mode);
   assert.equal(a(".a:foo &", { head: true, hasParent: false, mode: "css" }).soft, false); // another unlisted form: not list-safe
   assert.equal(a("ns|a", {}).soft, false);
+  assert.equal(a("ns|a &", { head: true, hasParent: false, mode: "css" }).soft, false); // a hard member beside it
+  assert.equal(a("ns|a &", { head: true, hasParent: false, mode: "css" }).unmodelled, true);
 });
 
 test("mutation kills: a head with no parent, and a leading combinator with &", () => {
