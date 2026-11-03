@@ -364,9 +364,9 @@ uncertainty about ONE member leaves the whole list undecided and no branch of it
 off-list members (for example `:is(.a)`) do not make the list uncertain: the decided branches decide and the off-list branch is
 recorded. A member is valid only when it is positively recognised: a listed pseudo-class or pseudo-element; or a functional
 pseudo-class whose argument fits its grammar: `:nth-*()` an `An+B` expression (optionally `of <selector list>`, whose members must themselves be valid), `:dir()`
-one identifier, `:lang()` a comma list of identifiers or wildcard ranges, and `:is() :where() :not() :has() :matches()
-:host() :host-context() :-webkit-any() :-moz-any()` a comma list of selectors in the recognised syntax with no empty member
-(`:has()` members may start with a combinator). Any other argument, an empty argument, a quoted `:lang()` range, or a
+one identifier, `:lang()` a comma list of identifiers (non-ASCII and a leading hyphen are valid) or quoted strings (`"*-Latn"`), and `:is() :where() :not() :has()
+:host() :host-context()` a comma list of selectors in the recognised syntax with no empty member
+(`:has()` members may start with a combinator). Any other argument, an empty argument, or a
 pseudo-class or pseudo-element outside the lists, leaves the list undecided.
 
 **Decided forms of `accessibility.no-removed-focus-indicators` (a closed list).** The detector decides the
@@ -439,15 +439,17 @@ combinator (a nested rule head may lead with one when it has a parent, and in Sa
 one optional type or `*` followed by any number of `#id`, `.class`, `[attribute]`, `:pseudo-class`, `::pseudo-element`
 parts; a type selector only starts a compound. `[attribute]` is a name, or a name, an operator
 (`= ~= |= ^= $= *=`), a quoted string or identifier value and an optional `i` or `s` flag; `[a=]` and an unclosed `[` are malformed. `&` is
-the parent selector, optionally joined to an identifier suffix (`&-x`); where it may appear depends on the file's grammar (the table below). Functional pseudo-classes: `:is :where :not :matches :host :host-context :-webkit-any :-moz-any` take a
+the parent selector, optionally joined to an identifier suffix (`&-x`); where it may appear depends on the file's grammar (the table below). Functional pseudo-classes: `:is :where :not  :host :host-context :-webkit-any :-moz-any` take a
 comma list of selectors with no empty member; `:has` takes a comma list of relative selectors (a leading combinator is allowed);
 `:nth-child :nth-last-child` take An+B (`even`, `odd`, `an+b`, an integer) and optionally `of` a selector list; `:nth-of-type
 :nth-last-of-type` take An+B; `:dir` takes one identifier (only `ltr` and `rtl` mean anything); `:lang` takes a comma list of language ranges. An argument that does not fit is
 malformed. The one decided functional form is `:not(:focus-visible)`.
 
 **Forgiving and unforgiving lists.** `:is()` and `:where()` are forgiving, as in a browser: `:is(,)`, `:is(.a,)`, `:where(.a,)` and `:is(.a,,.b)` are valid, and so is `:dir(x)`; all are
-`selectorFunctional` (valid, not decided), never malformed. `:not() :has() :matches() :host() :host-context() :-webkit-any() :-moz-any()` and `:lang()` are unforgiving: an empty member
+`selectorFunctional` (valid, not decided), never malformed. `:not() :has() () :host() :host-context()` and `:lang()` are unforgiving: an empty member
 (`:not(,)`, `:not(.a,)`, `:lang(en,)`), an empty argument, `:dir()` and `:dir(1)` are malformed.
+
+The old vendor aliases `:matches()`, `:-webkit-any()` and `:-moz-any()` are not in the closed list: engines differ, so each is an unlisted name that undecides its list. An escaped pseudo-class or pseudo-element name is never decoded and may name nothing a browser knows (`:foo\:b`), so it undecides its list (an escaped class, id or type name stays an unmodelled member that does not). A lone `-` and `-` before a digit are not identifiers. A member that reaches the size, depth or branch bound bounds the whole rule: no sibling decides (`parserBound`). `::after&` (a nesting selector after a pseudo-element) is a misplaced member.
 
 **Invalid at run time.** A browser discards the whole list when it holds a pseudo-element inside a functional argument of an unforgiving function (`:not(::before)`), a bare `:lang(*)`, any pseudo-class
 after a non-functional pseudo-element (`::before:first-child`, and also `::before:hover`, `::selection:hover`, `::placeholder:hover`, `::marker:hover`: Chromium drops these; it keeps some vendor and newer ones such as `::-webkit-scrollbar-thumb:hover`, `::file-selector-button:hover` and `::details-content:hover`, which the detector still treats the same way, conservatively; `::part(x)` is not modelled, so it undecides its list although Chromium accepts `::part(x):hover`), a namespace prefix it cannot resolve, or an unlisted pseudo-class or

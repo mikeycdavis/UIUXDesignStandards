@@ -1702,7 +1702,9 @@ test("pilot P2 controls: a valid functional argument keeps the list valid and th
     ":focus, :dir(ltr) { outline: none; }\n",
     ":focus, :dir(RTL) { outline: none; }\n",
     ":focus, :lang(en) { outline: none; }\n",
-    ":focus, :lang(en, de-CH, *-Latn) { outline: none; }\n",
+    ":focus, :lang(en, de-CH, \"*-Latn\") { outline: none; }\n",
+    ":focus, :lang(\"en\") { outline: none; }\n",
+    ":focus, :lang(\u00e9, -x) { outline: none; }\n",
     ":focus, :not(.a, .b) { outline: none; }\n",
     ":focus, :has(> .a) { outline: none; }\n",
     ":focus, :is(.a, .b:hover) { outline: none; }\n",
@@ -1749,7 +1751,6 @@ test("pilot adversarial: nested, interpolated and wrapped forms of the two fixes
   for (const css of [
     ":focus, :dir(#{$d}) { outline: none; }\n",
     ":focus, :not(.a, #{$b}) { outline: none; }\n",
-    ":focus, :lang(\"en\") { outline: none; }\n",
     ":focus, :not(:is(.a,) >) { outline: none; }\n",
     ":focus, :nth-child(2 of :dir(1)) { outline: none; }\n",
     ".a { opacity: 0; &:focus { outline: none; box-shadow: 0 0 2px #{$c}; } }\n",

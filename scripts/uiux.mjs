@@ -1326,10 +1326,12 @@ export const DETECTORS = [
         const listUnknown = analysis.some((a, k) => a.unknownName || cssOnly(a, k) || node.reasons[k] === "hardsyntax" || (a.hard && (!node.reasons[k] || node.reasons[k] === "syntax")));
         // the precedence: parserBound, selectorMalformed, then a value that is unknowable (comment, interpolation), then
         // a form that is valid but not decided
+        const listBound = analysis.some((a, k) => node.reasons[k] === "bound" || a.kind === "bound");
         const reasonOf = (b, k) => {
           const written = node.reasons[k]; // what the head itself says: bound, comment, interpolation, malformed
           const own = written === "bound" ? "bound" : analysis[k].kind;
-          if (own === "bound") return UNEXAMINABLE_REASONS.parserBound;
+          // a member beyond the size, depth or branch bound is not read, so no sibling of its list may decide either
+          if (own === "bound" || listBound) return UNEXAMINABLE_REASONS.parserBound;
           // an invalid member makes the browser discard the WHOLE list, so every branch is undecided
           if (written === "malformed" || listMalformed) return UNEXAMINABLE_REASONS.selectorMalformed;
           if (written === "comment") return UNEXAMINABLE_REASONS.selectorComment;

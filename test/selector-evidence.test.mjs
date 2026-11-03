@@ -429,3 +429,36 @@ test("native CSS has no interpolation, placeholder or comment padding: a list ho
     assert.equal((await audit(`:focus, ${member} { outline: none; }\n`, "f.scss")).findings.length, 1, member);
   }
 });
+
+test("Reviewer M1: a member beyond the depth or size bound bounds the whole rule, whatever its siblings decide", async () => {
+  const deep = ":is(".repeat(40);
+  for (const head of [`:focus, ${deep}a`, `:focus, ${deep}a)`, `:focus, ${deep}`, `:focus, ${":not(".repeat(40)}${"a,".repeat(40)})`]) {
+    for (const file of ["f.css", "f.scss", "f.less"]) await undecided(`${head} { outline: none; }\n`, REASONS.bound, file);
+  }
+});
+
+test("Reviewer M2: an escaped pseudo name is never decoded and may name nothing a browser knows, so its list is undecided", async () => {
+  for (const member of [":foo\\:b", ":focus-visible\\31 x", "::after\\:b", ":\\66 ocus"]) {
+    for (const file of ["f.css", "f.scss", "f.less"]) await undecided(`:focus, ${member} { outline: none; }\n`, /CSS escape|closed list/, file);
+  }
+  // an escaped class name is only an unmodelled member: the decided sibling still decides (E1)
+  assert.equal((await audit(":focus, .a\\:b { outline: none; }\n")).findings.length, 1);
+});
+
+test("Reviewer lows: a lone `-`, the :lang() grammar, a nesting selector after a pseudo-element, a CSS placeholder behind an escape, old vendor aliases", async () => {
+  for (const member of ["-", "-1", ":lang(1)", ":lang(-)", ":lang(en fr)"]) await undecided(`:focus, ${member} { outline: none; }\n`, REASONS.malformed, "f.css");
+  // valid :lang() ranges: an identifier (non-ASCII, leading hyphen), or a quoted string; an unquoted wildcard is invalid at run time
+  for (const range of [":lang(é)", ":lang(-x)", ':lang("en")', ':lang("*-Latn")', ":lang(en, de-CH)"]) assert.equal((await audit(`:focus, ${range} { outline: none; }\n`)).findings.length, 1, range);
+  await undecided(":focus, :lang(*-Latn) { outline: none; }\n", REASONS.syntax);
+  await undecided(":focus, :lang(*) { outline: none; }\n", REASONS.syntax);
+  await undecided(":focus, ::after& { outline: none; }\n", REASONS.syntax, "f.css");
+  await undecided(":focus, \\:b%ph { outline: none; }\n", /CSS escape|closed list|placeholder/, "f.css");
+  for (const alias of [":matches(.a)", ":-moz-any(.a)", ":-webkit-any(.a)"]) await undecided(`:focus, ${alias} { outline: none; }\n`, REASONS.syntax);
+});
+
+test("Less g01383 pin: a parent that ends in a combinator is rewritten by the compiler, so what is nested under it is unmodelled and no finding stands on it", async () => {
+  // pinned Less 4.2.0 emits `.a [x="v"], ab [x="v"], .a :focus-visible :focus-within, ab :focus-visible :focus-within` (probe-r6b-output.json)
+  const r = await audit('.a >, a/**/b { [x="v"],:focus-visible :focus-within { outline: none; } }\n', "f.less");
+  assert.deepEqual(r.findings, []);
+  assert.equal(r.unexaminable.length >= 1, true);
+});

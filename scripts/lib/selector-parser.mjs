@@ -63,7 +63,7 @@ export const DECIDED_PSEUDO_ELEMENTS = new Set(["before", "after", "first-line",
 const LEGACY_PSEUDO_ELEMENTS = new Set(["before", "after", "first-line", "first-letter"]);
 
 /** Functional pseudo-classes the grammar validates, by the shape of their argument. */
-const SELECTOR_LIST_FUNCTIONS = new Set(["is", "where", "not", "matches", "host", "host-context", "-webkit-any", "-moz-any"]);
+const SELECTOR_LIST_FUNCTIONS = new Set(["is", "where", "not", "host", "host-context"]);
 const NTH_WITH_OF = new Set(["nth-child", "nth-last-child"]);
 const NTH_PLAIN = new Set(["nth-of-type", "nth-last-of-type"]);
 const KNOWN_FUNCTIONS = new Set([...SELECTOR_LIST_FUNCTIONS, ...NTH_WITH_OF, ...NTH_PLAIN, "has", "lang", "dir"]);
@@ -213,6 +213,7 @@ function analyzeCore(text, options = {}) {
     }
 
     if (isSpace(c)) {
+      if (frame.kind === "lang") frame.spaces = (frame.spaces ?? 0) + 1; // a quoted string is blanked to spaces in the structure view
       space = true;
       i++;
       continue;
@@ -244,6 +245,7 @@ function analyzeCore(text, options = {}) {
       frame.leading = false;
       frame.simple = [];
       frame.members++;
+      frame.spaces = 0;
       space = false;
       i++;
       continue;
@@ -251,7 +253,8 @@ function analyzeCore(text, options = {}) {
     if (c === ")") {
       if (frames.length === 1) return result("malformed"); // an unbalanced close
       if (frame.pending) return result("malformed"); // `:not(.a >)`
-      if (frame.memberStart && !forgiving(frame)) return result("malformed"); // `:not()`, `:not(,)`, `:lang(en,)`; `:is(,)` is forgiving
+      const blankedLang = frame.kind === "lang" && options.raw !== true && (frame.spaces ?? 0) >= 2;
+      if (frame.memberStart && !forgiving(frame) && !blankedLang) return result("malformed"); // `:not()`, `:not(,)`, `:lang(en,)`; `:is(,)` is forgiving
       if (frame.kind === "dir" && !frame.sawWord) return result("malformed");
       const decided = frame.kind === "list" && frame.fn === "not" && frame.members === 1 && frame.simple.length === 1 && frame.simple[0] === ":focus-visible";
       if (!decided) state.functional = true;
@@ -279,10 +282,24 @@ function analyzeCore(text, options = {}) {
     }
 
     if (frame.kind === "lang") {
-      const start = i;
-      while (i < n && (isIdentChar(text[i]) || text[i] === "*")) i++;
-      if (frame.sawWord || i === start || !(isAlpha(text[start]) || text[start] === "*")) return result("malformed"); // one range per member
-      if (text.slice(start, i) === "*") invalidates(); // a bare `*` is invalid at run time: the browser discards the list
+      // one language range per member: a quoted string (`"*-Latn"`), or an identifier (non-ASCII and escapes are valid); an unquoted `*` is not
+      // an identifier, so a browser discards the list
+      if (frame.sawWord) return result("malformed");
+      if (c === '"' || c === "'") {
+        const end = skipString(text, i);
+        if (end < 0) return result("malformed");
+        i = end;
+      } else if (c === "*") {
+        invalidates();
+        i++;
+        while (i < n && (isIdentChar(text[i]) || isNonAscii(text[i]))) i++;
+      } else {
+        if (!(isIdentStart(c) || isNonAscii(c) || c === "\\")) return result("malformed");
+        const end = readIdent(text, i);
+        if (end.bad || badIdentifier(text, i, end.index)) return result("malformed");
+        if (end.escape) state.escape = true;
+        i = end.index;
+      }
       frame.sawWord = true;
       frame.compound = true;
       continue;
@@ -312,7 +329,7 @@ function analyzeCore(text, options = {}) {
       if (frame.compound) return result("malformed"); // a type selector only starts a compound
       if (afterElement) state.misplaced = true;
       const end = readIdent(text, i);
-      if (end.bad) return result("malformed");
+      if (end.bad || badIdentifier(text, i, end.index)) return result("malformed");
       if (end.nonAscii) state.soft = true; // a valid non-ASCII name: not decided, and a browser keeps the rest of the list
       if (end.escape) state.escape = true;
       frame.compound = true;
@@ -335,6 +352,7 @@ function analyzeCore(text, options = {}) {
       continue;
     }
     if (c === "&") {
+      if (afterElement) state.misplaced = true; // a nesting selector after a pseudo-element
       // the parent selector: only in a head, and only at the start of a compound; `&-suffix` joins an identifier
       if (!head || !hasParent || frame.compound || frame.leading) {
         // no parent to name, not at the start of a compound, or after a leading combinator: an error in Sass, but valid CSS
@@ -374,7 +392,12 @@ function analyzeCore(text, options = {}) {
       if (!(isIdentStart(text[nameStart] ?? "") || isNonAscii(text[nameStart] ?? "") || text[nameStart] === "\\")) return result("malformed"); // a non-ASCII name is a valid, unlisted name
       const nameEnd = readIdent(text, nameStart);
       if (nameEnd.bad) return result("malformed");
-      if (nameEnd.escape) state.escape = true; // an escaped name is never decoded: valid, not decided
+      if (nameEnd.escape) {
+        // an escaped name is never decoded, so it may name nothing a browser knows (`:foo\:b`, `:focus-visible\31 x`): valid, not decided, and the
+        // browser may discard the list
+        state.escape = true;
+        invalidates();
+      }
       const name = text.slice(nameStart, nameEnd.index).toLowerCase();
       if (nameEnd.nonAscii) state.syntax = true;
       i = nameEnd.index;
@@ -426,6 +449,7 @@ function analyzeCore(text, options = {}) {
       const end = readIdent(text, i + 1);
       if (end.bad) return result("malformed");
       state.placeholder = true;
+      if (mode === "css") invalidates(); // native CSS has no placeholder: a browser discards the list, whichever kind wins the precedence
       frame.compound = true;
       i = end.index;
       continue;
@@ -523,6 +547,8 @@ function openFunction(frames, name, text, at, depthUsed, state) {
 }
 
 const isAlpha = (c) => (c >= "A" && c <= "Z") || (c >= "a" && c <= "z");
+// a lone `-` and `-` followed by a digit are not identifiers
+const badIdentifier = (text, from, to) => (to - from === 1 && text[from] === "-") || (text[from] === "-" && isDigit(text[from + 1] ?? ""));
 
 /** The index after an identifier at `from`, and whether it held a non-ASCII character. */
 function readIdent(text, from) {

@@ -116,9 +116,12 @@ test("mutation kills: argument grammars", () => {
   assert.equal(classifySelector("\u00e9:focus"), "syntax");
   assert.equal(classifySelector(":lang(en, fr)"), "functional");
   for (const s of [":is(.a,,.b)", ":is(,.a)", ":is(,)", ":is(.a,)", ":where(.a,)", ":dir(x)", ":is()"]) assert.equal(classifySelector(s), "functional", s);
-  for (const s of [":not(,)", ":not(.a,)", ":has(,)", ":dir()", ":dir(1)", ":dir(a b)", ":matches(,)"]) assert.equal(classifySelector(s), "malformed", s);
+  for (const s of [":not(,)", ":not(.a,)", ":has(,)", ":dir()", ":dir(1)", ":dir(a b)"]) assert.equal(classifySelector(s), "malformed", s);
   assert.equal(analyzeSelector(":lang(*)").unknownName, true);
-  assert.equal(analyzeSelector(":lang(*-en)").unknownName, false);
+  assert.equal(analyzeSelector(":lang(*-en)").unknownName, true); // an unquoted wildcard is not an identifier
+  assert.equal(analyzeSelector(':lang("*-en")', { raw: true }).unknownName, false);
+  for (const t of [":lang(\u00e9)", ":lang(-x)", ':lang("en")']) assert.notEqual(analyzeSelector(t, { raw: true }).kind, "malformed", t);
+  for (const t of [":lang(1)", ":lang(-)", ":lang(-1)", ":lang(en fr)"]) assert.equal(analyzeSelector(t, { raw: true }).kind, "malformed", t);
   assert.equal(analyzeSelector(":not(::before)").unknownName, true);
   assert.equal(analyzeSelector(":is(::before)").unknownName, false); // :is() and :where() drop only the member
   assert.equal(analyzeSelector(":where(:not(:foo))").unknownName, false);
@@ -201,7 +204,7 @@ test("mutation kills: escape in a type selector, percent after a digit, escaped 
   assert.equal(classifySelector("\\31 x:focus"), "escape");
   assert.equal(classifySelector("a5%b"), "malformed");
   assert.equal(classifySelector("50%"), "malformed");
-  assert.equal(analyzeSelector(":\\66 ocus").unknownName, false);
+  assert.equal(analyzeSelector(":\\66 ocus").unknownName, true); // an escaped name is never decoded, so it may name nothing a browser knows
   assert.equal(analyzeSelector(":foo").unknownName, true);
 });
 
