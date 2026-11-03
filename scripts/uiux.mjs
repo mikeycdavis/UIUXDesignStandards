@@ -1321,7 +1321,7 @@ export const DETECTORS = [
         // a branch whose head holds an interpolation or comment is padding-damaged and judged on its own
         const listMalformed = analysis.some((a, k) => (node.reasons[k] ?? a.kind) === "malformed");
         // (unlisted syntax - a pseudo-element out of place, a namespace, a non-ASCII name - is discarded by a browser too)
-        const listUnknown = analysis.some((a, k) => a.unknownName || (a.kind === "syntax" && !a.soft && !node.reasons[k]));
+        const listUnknown = analysis.some((a, k) => a.unknownName || (a.hard && (!node.reasons[k] || node.reasons[k] === "syntax")));
         // the precedence: parserBound, selectorMalformed, then a value that is unknowable (comment, interpolation), then
         // a form that is valid but not decided
         const reasonOf = (b, k) => {
@@ -1335,7 +1335,7 @@ export const DETECTORS = [
           if (own === "escape") return UNEXAMINABLE_REASONS.selectorEscape;
           if (own === "placeholder") return UNEXAMINABLE_REASONS.selectorPlaceholder;
           if (own === "functional") return UNEXAMINABLE_REASONS.selectorFunctional;
-          if (own === "syntax") return UNEXAMINABLE_REASONS.selectorSyntax;
+          if (own === "syntax" || written === "syntax") return UNEXAMINABLE_REASONS.selectorSyntax;
           // a branch that is itself decided is still undecided beside a member the grammar does not list
           return listUnknown ? UNEXAMINABLE_REASONS.selectorSyntax : null;
         };

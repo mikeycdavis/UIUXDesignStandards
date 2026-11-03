@@ -2,7 +2,7 @@
 // are, and which blocks are nested-property blocks. Selector syntax and composition live in selector-parser.mjs.
 // Parsing is one iterative pass; nothing here recurses, and depth and composed size are bounded.
 
-import { LIMITS, UNKNOWN, OVER_CAP, TOO_DEEP, composeBounded, splitHead, classifySelector } from "./selector-parser.mjs";
+import { LIMITS, UNKNOWN, OVER_CAP, TOO_DEEP, composeBounded, splitHead, classifySelector, analyzeSelector } from "./selector-parser.mjs";
 
 /**
  * ONE small block tree for the static style detectors. Each node carries:
@@ -115,7 +115,7 @@ export function parseBlocks(text, rawText = text, mode = "sass") {
         // the head with `@at-root` blanked keeps the offsets of the raw text, so each part lines up with its source
         const head = selector.replace(/@at-root/i, "        ");
         composed = compose(head, ctx.parents, true);
-        reasons = branchReasons(composed, head, rawText.slice(frame.selStart, frame.open).replace(/@at-root/i, "        "), ctx.parents.length, [null], depth, hasParent, mode);
+        reasons = composedDefects(composed, branchReasons(composed, head, rawText.slice(frame.selStart, frame.open).replace(/@at-root/i, "        "), ctx.parents.length, [null], depth, hasParent, mode), depth, mode);
         childCtx = { parents: composed, reset: false, reasons };
       }
     } else if (atRule !== null && ROOT_EMITTED_AT_RULES.has(atRule.replace(/^-[a-z]+-/, ""))) {
@@ -141,7 +141,7 @@ export function parseBlocks(text, rawText = text, mode = "sass") {
       childCtx = ctx;
     } else {
       composed = compose(selector, ctx.parents, ctx.reset);
-      reasons = branchReasons(composed, selector, rawText.slice(frame.selStart, frame.open), ctx.parents.length, ctx.reasons, depth, hasParent, mode);
+      reasons = composedDefects(composed, branchReasons(composed, selector, rawText.slice(frame.selStart, frame.open), ctx.parents.length, ctx.reasons, depth, hasParent, mode), depth, mode);
       childCtx = { parents: composed, reset: false, reasons };
     }
     // work is bounded: a rule nested deeper than the depth limit is not composed at all
@@ -228,7 +228,7 @@ function emptyMemberInvalid(empty, mode) {
 }
 
 /**
- * The head-written reason of every composed branch: "bound", "malformed", "interpolation", "comment" or null.
+ * The head-written reason of every composed branch: "bound", "malformed", "interpolation", "comment", "syntax" or null.
  * Branch k is part Math.floor(k / parents) crossed with parent k % parents (composeBounded's order), so a part's
  * reason is replicated across its parent compositions and a parent's across its parts.
  *
@@ -252,8 +252,11 @@ function branchReasons(composed, resolvedHead, rawHead, parentCount, parentReaso
     }
     if (written !== null) return written;
     // the RAW part: a quoted attribute value is still a quoted value there (the structure view blanks it)
-    const shape = classifySelector(withoutLeadingComments(rawHead.slice(a, b)), { head: true, hasParent, raw: true, depthUsed: depth, mode });
-    return shape === "malformed" || shape === "bound" ? shape : null;
+    const shape = analyzeSelector(withoutLeadingComments(rawHead.slice(a, b)), { head: true, hasParent, raw: true, depthUsed: depth, mode });
+    if (shape.kind === "malformed" || shape.kind === "bound") return shape.kind;
+    // a parent reference CSS or Less allows where Sass does not (`&&`, `.a&`, a top-level `&`) cannot be spliced as text: the
+    // composed selector would be glued together wrongly, so the branch is valid but not decided, for this rule and what is nested in it
+    return shape.unmodelled ? "syntax" : null;
   });
   if (composed.length === ranges.length * parentCount) {
     return composed.map((_, k) => {
@@ -265,6 +268,19 @@ function branchReasons(composed, resolvedHead, rawHead, parentCount, parentReaso
   }
   const any = partReasons.find((r) => r !== null) ?? parentReasons.find((r) => r !== null) ?? null;
   return composed.map(() => any);
+}
+
+/**
+ * A defect that only the COMPOSED selector shows (a `&-x` suffix joined to a parent that ends in `)`) belongs to this rule's list and, like
+ * a defect written in the head, to every rule nested under it. A branch whose head reason is already set is not read again: its text is
+ * unknowable (a comment, an interpolation) or cannot be spliced (a parent reference CSS and Less allow where Sass does not).
+ */
+function composedDefects(composed, reasons, depth, mode) {
+  return reasons.map((reason, k) => {
+    if (reason !== null) return reason;
+    const kind = analyzeSelector(composed[k], { depthUsed: depth, mode }).kind;
+    return kind === "malformed" || kind === "bound" ? kind : null;
+  });
 }
 
 /**

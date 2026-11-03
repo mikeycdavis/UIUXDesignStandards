@@ -129,8 +129,9 @@ test("grammar modes: & and a trailing combinator", () => {
       const r = a(t, { head: true, hasParent: false, mode });
       assert.equal(r.kind, kind, mode + t);
       assert.equal(r.soft, soft, mode + t);
+      assert.equal(r.unmodelled, soft, mode + t);
     }
-    assert.equal(a("> &", { head: true, hasParent: true, mode }).kind, "malformed", mode);
+    assert.equal(a("> &", { head: true, hasParent: true, mode }).kind, kind, mode);
     assert.equal(a("&:focus", { head: true, hasParent: true, mode }).kind, null, mode);
   }
   assert.equal(a(".a >", { mode: "less" }).kind, "syntax");

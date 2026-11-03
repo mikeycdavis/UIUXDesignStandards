@@ -403,7 +403,7 @@ Every other at-rule is in the second table.
 | an interpolation in the selector may make it a focus rule | an unknown interpolation anywhere in a selector, or any interpolation in a selector head |
 | a comment inside the selector may split or join its compounds | a `/* */` or `//` comment between the parts of a selector head (a comment before the head is not inside it) |
 | a selector the closed list does not positively recognise (unlisted syntax) | valid selector syntax the detector does not decide: a pseudo-element before a combinator or followed by a class, id, attribute, another pseudo-element or a pseudo-class other than `:hover :active :focus :focus-visible`, a namespace (`ns\|a`), a non-ASCII name, and a selector LIST that names a pseudo-class, pseudo-element or function the grammar does not list, which a browser discards whole, so every branch of the list is undecided |
-| the selector is malformed under the frozen grammar, so no finding can be established | a structurally invalid selector (section 4.1): an empty list member where the file's grammar rejects one (`:focus,` in `.css`, `, :focus` in every grammar), a leading, trailing or adjacent combinator (`:focus >`, `:focus >> a`; a trailing one is valid in Less), unbalanced delimiters or quotes (`[`, `(`, `)`, `"`), an incomplete attribute (`[a=]`), an invalid argument to a known functional pseudo-class (`:not()`, `:dir()`, `:nth-child()`, `:has(>)`), an invalid `&` (in `.scss`: not at the start of a compound, or in a rule with no parent), and a leading combinator combined with `&`; one such member makes every branch of its list, and of every rule nested under it, undecided |
+| the selector is malformed under the frozen grammar, so no finding can be established | a structurally invalid selector (section 4.1): an empty list member where the file's grammar rejects one (`:focus,` in `.css`, `, :focus` in every grammar), a leading, trailing or adjacent combinator (`:focus >`, `:focus >> a`; a trailing one is valid in Less), unbalanced delimiters or quotes (`[`, `(`, `)`, `"`), an incomplete attribute (`[a=]`), an invalid argument to a known functional pseudo-class (`:not()`, `:dir()`, `:nth-child()`, `:has(>)`), an invalid `&` (in `.scss`: not at the start of a compound, after a leading combinator, or in a rule with no parent); one such member makes every branch of its list, and of every rule nested under it, undecided |
 | a CSS escape in the selector may spell a focus pseudo-class | a backslash escape anywhere in a selector (for example the escaped spelling of focus) |
 | a Sass placeholder selector emits nothing unless it is extended, and an @extend may be in another file | `%name` anywhere in a selector |
 | the outline is not removed by exactly one plain 'outline: none\|0' declaration (several declarations, a longhand, all:, an important or unresolved value are not decided) | several `outline` declarations, `outline-style`, `outline-width`, `all`, `!important`, `var()`, `env()`, a Sass variable, an interpolation or a calculation in the outline, or an outline that is neither the removal nor the not-a-removal form |
@@ -434,7 +434,7 @@ Precedence when several apply: `parserBound`, then `selectorMalformed`, then an 
 **Grammar.** A selector list is one or more complex selectors separated by commas; an empty member is invalid except where the
 file's grammar drops it (the table below). A complex selector
 is compounds joined by a descendant (whitespace), `>`, `+` or `~` combinator, with no leading, trailing or adjacent
-combinator (a nested rule head may lead with one when it has a parent, and may not combine it with `&`; Less drops a trailing one). A compound is
+combinator (a nested rule head may lead with one when it has a parent, and in Sass may not combine it with `&`; Less drops a trailing one). A compound is
 one optional type or `*` followed by any number of `#id`, `.class`, `[attribute]`, `:pseudo-class`, `::pseudo-element`
 parts; a type selector only starts a compound. `[attribute]` is a name, or a name, an operator
 (`= ~= |= ^= $= *=`), a quoted string or identifier value and an optional `i` or `s` flag; `[a=]` and an unclosed `[` are malformed. `&` is
@@ -459,11 +459,11 @@ An ordinary list holding a structurally invalid member (`malformed`) is undecide
 
 | Extension | Grammar | Top-level `&` and `.a&` | Empty list member | Trailing combinator (`.a >`) |
 | --- | --- | --- | --- | --- |
-| `.css` | native CSS | valid (`:scope` / nesting selector), not modelled: `selectorSyntax`, E1 | any empty member is malformed | malformed |
+| `.css` | native CSS | valid (`:scope` / nesting selector; also `> &`), not modelled: `selectorSyntax`, E1 | any empty member is malformed | malformed |
 | `.scss`, `.sass` | Sass parent selector | malformed (`&` needs a parent and starts a compound) | leading is malformed; trailing and doubled commas are dropped, so valid | malformed |
-| `.less` | Less | valid and means nothing: `selectorSyntax`, E1 | leading and doubled are malformed; a trailing comma is dropped | dropped by the compiler: `selectorSyntax`, E1 |
+| `.less` | Less | valid and means nothing (also `> &`): `selectorSyntax`, E1 | leading and doubled are malformed; a trailing comma is dropped | dropped by the compiler: `selectorSyntax`, E1 |
 
-In every grammar a leading combinator combined with `&` (`> &`), a doubled combinator (`.a > > b`), a leading comma and an unbalanced delimiter are malformed. The table is pinned to
+In `.scss` a leading combinator combined with `&` (`> &`) is malformed (Dart Sass emits it as invalid CSS); Chromium and Less accept it, so in `.css` and `.less` it is valid and not modelled (`selectorSyntax`, E1). In every grammar a doubled combinator (`.a > > b`), a leading comma and an unbalanced delimiter are malformed. The table is pinned to
 Dart Sass 1.77.8 and Less 4.2.0, run in an isolated environment (inputs, outputs and hashes in the ST-09 evidence): Dart Sass rejects top-level `&`, `.a&` and `&&`, accepts a trailing and a doubled comma and rejects a leading one,
 and omits `.a > > .b` and `.a >` as invalid CSS; Less accepts a top-level `&` (it names nothing), normalises `.a >` and `.a,` to `.a`, and rejects `.a > > .b`, a leading comma and a doubled comma. Behavior that is ambiguous or differs between compiler versions is valid-but-unsupported, not decided. (Dart Sass 1.77.8
 rejects `:is(,)` and `:where(.a,)` in `.scss`; they remain valid CSS and are read as valid-but-unsupported.)

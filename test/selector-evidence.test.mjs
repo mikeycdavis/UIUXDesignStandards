@@ -131,8 +131,12 @@ test("per-extension grammar: a top-level parent reference", async () => {
     assert.equal(r.findings.length, 1, file);
     assert.match(r.unexaminable[0], REASONS.syntax, file);
   }
-  // a leading combinator with & is invalid in every grammar
-  for (const file of ["f.css", "f.scss", "f.less"]) await undecided("a { > &:focus { outline: none; } }\n", REASONS.malformed, file);
+  // a leading combinator with &: an error in Sass; valid CSS (Chromium accepts `a { > & {} }`) and valid Less, not modelled
+  await undecided("a { > &:focus { outline: none; } }\n", REASONS.malformed, "f.scss");
+  for (const file of ["f.css", "f.less"]) {
+    await undecided("a { > &:focus { outline: none; } }\n", REASONS.syntax, file);
+    await undecided("a { + & :focus { outline: none; } }\n", REASONS.syntax, file);
+  }
 });
 
 test("per-extension grammar: empty list members and trailing combinators", async () => {

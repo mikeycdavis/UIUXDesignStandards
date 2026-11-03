@@ -109,8 +109,11 @@ export function analyzeSelector(text, options = {}) {
   const mode = options.mode ?? "sass";
   // parentRef: a valid form the detector does not model (a top-level `&` in CSS or Less). `soft` means that is the ONLY reason the
   // selector is unlisted, so it does not make the browser discard the rest of its list.
-  const state = { functional: false, syntax: false, misplaced: false, unknownName: false, escape: false, placeholder: false, soft: false };
-  const result = (kind) => ({ kind, unknownName: state.unknownName, soft: kind === "syntax" && state.soft && !state.syntax && !state.misplaced });
+  const state = { functional: false, syntax: false, misplaced: false, unknownName: false, escape: false, placeholder: false, soft: false, splice: false };
+  // hard: it holds syntax a browser rejects or the detector does not list (a namespace, a misplaced pseudo-element, a non-ASCII name), whatever
+  // kind wins the precedence; it makes the browser discard the whole list.
+  // soft: that is the only reason the selector is unlisted. unmodelled: it holds a parent reference or trailing combinator whose text cannot be spliced into what is nested under it.
+  const result = (kind) => ({ kind, unknownName: state.unknownName, soft: kind === "syntax" && state.soft && !state.syntax && !state.misplaced, unmodelled: state.splice, hard: state.syntax || state.misplaced });
   if (text.includes(OVER_CAP) || text.includes(TOO_DEEP) || byteLength(text) > LIMITS.headBytes) return result("bound");
   if (text.includes(UNKNOWN)) {
     state.unknownName = unknownInsideParens(text); // an unknowable function argument may be invalid
@@ -262,12 +265,11 @@ export function analyzeSelector(text, options = {}) {
     }
     if (c === "&") {
       // the parent selector: only in a head, and only at the start of a compound; `&-suffix` joins an identifier
-      if (frame.leading) return result("malformed");
-      if (!head || !hasParent || frame.compound) {
-        // no parent to name, or not at the start of a compound: an error in Sass, but valid CSS (`:scope`, or a nesting
-        // selector inside a compound) and valid Less, which the detector does not model
+      if (!head || !hasParent || frame.compound || frame.leading) {
+        // no parent to name, not at the start of a compound, or after a leading combinator: an error in Sass, but valid CSS
+        // (`:scope`, a nesting selector inside a compound, `> &`) and valid Less, which the detector does not model
         if (mode === "sass") return result("malformed");
-        state.soft = true;
+        state.soft = state.splice = true;
       }
       frame.compound = true;
       frame.simple.push("&");
@@ -359,7 +361,7 @@ export function analyzeSelector(text, options = {}) {
   if (top.pending) {
     // a trailing combinator: invalid CSS and an error in Sass, but Less drops it (`.a >` compiles to `.a`)
     if (mode !== "less") return result("malformed");
-    state.soft = true;
+    state.soft = state.splice = true; // and what is nested under it composes against text the compiler rewrites: not modelled
   }
 
   if (state.escape) return result("escape");
