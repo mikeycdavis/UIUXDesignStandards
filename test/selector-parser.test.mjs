@@ -235,6 +235,8 @@ test("mutation kills (Q3-Q19): recursive repair keeps evidence, quotes in argume
   assert.equal(css(":host-context(.a)").unknownName, false);
   // a doubled combinator inside a function argument is malformed in every grammar (Dart Sass omits only a whole top-level member)
   for (const mode of ["css", "sass", "less"]) assert.equal(analyzeSelector(":not(.a > > b)", { mode }).kind, "malformed", mode);
+  // an escaped suffix of the parent reference is never decoded: valid, not decided
+  assert.equal(analyzeSelector("&\\:x", { head: true, hasParent: true, mode: "sass" }).kind, "escape");
   // a valid non-ASCII type, class and id name is list-safe
   for (const t of ["é", ".é", "#é", "a.é"]) assert.deepEqual([css(t).soft, css(t).hard], [true, false], t);
 });
