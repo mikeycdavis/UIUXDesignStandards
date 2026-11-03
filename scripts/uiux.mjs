@@ -47,7 +47,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { parseBlocks as readBlockTree, propNestOwned } from "./lib/rule-tree.mjs";
-import { analyzeSelector } from "./lib/selector-parser.mjs";
+import { analyzeSelector, LIMITS, OVER_CAP, TOO_DEEP } from "./lib/selector-parser.mjs";
 import { resolveVersionIdentity } from "./version-identity.mjs";
 import { loadCatalog, assertBindings, coverage, CatalogError } from "./catalog.mjs";
 import { evaluate, envelope } from "./compliance.mjs";
@@ -452,287 +452,6 @@ function resolveInterpolation(text, sourceText = text, rawText = sourceText, rea
 }
 
 /**
- * ONE small block tree for the static style detectors. Each node carries:
- *
- *   selector    its own selector text (an at-rule's prelude for an at-rule)
- *   atRule      the at-rule name, or null for a style rule. A prelude is not a selector.
- *   composed    the FULL selectors of a style rule, from its ancestors: `&` resolved, a descendant
- *               combinator otherwise, comma lists as a cross product. An at-rule contributes nothing;
- *               its children compose against the nearest style-rule ancestor.
- *   body        the text the block OWNS - child blocks blanked - so a declaration, and an unknown
- *               span within it, belongs to exactly one block.
- */
-function parseBlocks(text, rawText = text) {
-  const frames = [];
-  const stack = [];
-  let boundary = -1;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === "{") {
-      const frame = { selStart: boundary + 1, open: i, close: text.length, children: [], parent: stack[stack.length - 1] ?? null };
-      stack.push(frame);
-      frames.push(frame);
-      boundary = i;
-    } else if (ch === "}") {
-      const frame = stack.pop();
-      if (frame) {
-        frame.close = i;
-        if (frame.parent) frame.parent.children.push([frame.selStart, i + 1]);
-      }
-      boundary = i;
-    } else if (ch === ";") {
-      boundary = i;
-    }
-  }
-  // A block still open at end of input (an unterminated interpolation swallowed its brace) keeps
-  // close = end of input, and is still a block. It is also a child of its parent, so the parent's own
-  // text does not include it (parsing stays linear however many blocks are left open).
-  while (stack.length > 0) {
-    const frame = stack.pop();
-    frame.close = text.length;
-    if (frame.parent) frame.parent.children.push([frame.selStart, text.length]);
-  }
-
-  const nodes = new Map();
-  const out = [];
-  for (const frame of frames) {
-    // frames are in source order, so a parent is always built before its children
-    const selector = text.slice(frame.selStart, frame.open);
-    const trimmed = selector.trim();
-    // At-rule names are ASCII case-insensitive: @MEDIA is @media.
-    let atRule = trimmed.startsWith("@") ? (/^@([A-Za-z-]+)/.exec(trimmed)?.[1] ?? "").toLowerCase() : null;
-    // A name that is only partly interpolated (`@-#{$v}-keyframes`, `@med#{$x}`) is not knowable
-    // either: it is treated as the unknown name, never as the readable prefix.
-    if (atRule !== null && trimmed.slice(1).replace(/^[A-Za-z-]*/, "").startsWith(UNKNOWN)) atRule = "";
-    // the text the block OWNS: its own segments between child blocks, joined by one space
-    const ownParts = [];
-    let pos = frame.open + 1;
-    for (const [from, to] of frame.children) {
-      const start = Math.max(from, pos);
-      if (start > pos) ownParts.push(text.slice(pos, start));
-      pos = Math.max(pos, Math.min(to, frame.close));
-    }
-    if (pos < frame.close) ownParts.push(text.slice(pos, frame.close));
-    const parent = frame.parent ? nodes.get(frame.parent) : null;
-    const depth = (parent ? parent.depth : 0) + 1;
-    // The inherited CONTEXT is what a child composes against: `parents` are the selectors a
-    // `&` names, and `reset` says whether a plain child is still a descendant of them. It is
-    // carried through every non-rule block, so a reset set by @at-root reaches the first style rule
-    // however many group at-rules sit between.
-    const ctx = parent ? parent.ctx : { parents: [""], reset: false, reasons: [null] };
-    // why each composed branch is off the closed list because of how its HEAD is written (an interpolation, a
-    // comment inside it), carried per branch through nesting: reasons[k] belongs to composed[k]
-    let reasons;
-    // Selector semantics of an at-rule:
-    //   group at-rules       inherit the context, and own declarations bubble to the enclosing rule
-    //   @at-root             follows Sass's query semantics (see atRootResets): a query that drops
-    //                        rules sets reset for what is inside; one that keeps rules leaves the
-    //                        context untouched and its own declarations belong to the enclosing rule.
-    //                        `@at-root .sel { }` is itself a style rule with that selector.
-    //   control / mixin / include-with-content: the selectors inside depend on code not modelled
-    //                        here, so everything inside is opaque and never examined as a finding.
-    //   anything else (@keyframes, @font-face, ...) has no selector semantics: the context passes
-    //                        through and none of it is focus-relevant.
-    // A colon followed by whitespace (or the end) after a property name makes a prelude a declaration;
-    // `a:hover` and `:focus` are selectors.
-    // A custom property is a declaration whatever follows its colon (`--x:foo {`, `--x:fn({`); an
-    // ordinary property needs whitespace or the end, because `a:hover` is a selector.
-    const declaration =
-      atRule === null ? /^(?:(--[\w-]*)\s*:|([\w\u{E000}-]+)\s*:(?:\s|$))/u.exec(trimmed) : null;
-    const declarationName = declaration ? (declaration[1] ?? declaration[2]) : null;
-    let opaque = (parent?.opaque ?? false) || (atRule !== null && OPAQUE_AT_RULES.has(atRule));
-    let composed;
-    let childCtx;
-    let rootEmitted = false;
-    if (atRule === "at-root") {
-      const prelude = trimmed.replace(/^@at-root/i, "").trim();
-      if (prelude === "" || prelude.startsWith("(")) {
-        const resets = prelude === "" ? true : atRootResets(prelude);
-        if (resets === null) opaque = true; // a query that cannot be read is not guessed at
-        const drops = resets !== false;
-        composed = drops ? [""] : ctx.reset ? [""] : ctx.parents;
-        reasons = drops || ctx.reset ? [null] : ctx.reasons;
-        childCtx = { parents: ctx.parents, reset: ctx.reset || drops, reasons: ctx.reasons };
-      } else {
-        composed = composeSelectors(prelude, ctx.parents, true);
-        reasons = branchReasons(composed, prelude, rawText.slice(frame.selStart, frame.open), ctx.parents.length, [null]);
-        childCtx = { parents: composed, reset: false, reasons };
-      }
-    } else if (atRule !== null && ROOT_EMITTED_AT_RULES.has(atRule.replace(/^-[a-z]+-/, ""))) {
-      // dart-sass: inside a style rule an at-rule is bubbled to the root and its contents are
-      // wrapped in the enclosing rule - except in @keyframes and @font-face, whose contents are not.
-      rootEmitted = true;
-      composed = [""];
-      reasons = [null];
-      childCtx = { parents: [""], reset: true, reasons: [null] };
-    } else if (atRule !== null) {
-      // The conditional group at-rules keep the enclosing rule around their declarations. Any other at-rule
-      // (@page and the descriptor at-rules, an unknown one) is not decided: its contents are not selector
-      // context the list reads. A name that is itself interpolated is not knowable either.
-      if (atRule === "" || !GROUP_AT_RULES.has(atRule.replace(/^-[a-z]+-/, ""))) opaque = true;
-      composed = ctx.reset ? [""] : ctx.parents;
-      reasons = ctx.reset ? [null] : ctx.reasons;
-      childCtx = ctx;
-    } else if (declaration) {
-      // `name: {` or `name: value {`: a block that belongs to a DECLARATION, not a rule. `--x: { }`
-      // is a custom property's value (data); `outline: { style: none }` is Sass property nesting.
-      composed = ctx.reset ? [""] : ctx.parents;
-      reasons = ctx.reset ? [null] : ctx.reasons;
-      childCtx = ctx;
-    } else {
-      composed = composeSelectors(selector, ctx.parents, ctx.reset);
-      reasons = branchReasons(composed, selector, rawText.slice(frame.selStart, frame.open), ctx.parents.length, ctx.reasons);
-      childCtx = { parents: composed, reset: false, reasons };
-    }
-    // work is bounded: a rule nested deeper than MAX_DEPTH is not composed at all
-    if (depth > MAX_DEPTH) {
-      composed = [TOO_DEEP];
-      reasons = [null];
-      childCtx = { parents: [TOO_DEEP], reset: false, reasons: [null] };
-    }
-    const node = {
-      depth,
-      selector,
-      selectorStart: frame.selStart,
-      atRule,
-      rootEmitted,
-      // dataBlock: a custom property's value; propNest: the property name of a Sass nested property
-      // block. Neither is a rule, and nothing inside either is read as one.
-      dataBlock: declaration !== null && declarationName.startsWith("--"),
-      propNest: declaration !== null && !declarationName.startsWith("--") ? declarationName : null,
-      inside: parent !== null && (parent.inside || parent.dataBlock || parent.propNest !== null),
-      opaque,
-      ctx: childCtx,
-      parent,
-      body: ownParts.join(" "),
-      composed,
-      reasons,
-    };
-    nodes.set(frame, node);
-    out.push(node);
-  }
-  return out;
-}
-
-/**
- * Sass `@at-root` query semantics. Returns true when the query excludes style rules (so what is
- * inside is no longer a descendant of the enclosing rule), false when it keeps them, and null when
- * the query cannot be read.
- *
- *   (without: <names>)  excludes what it lists: resets iff the list contains `rule` or `all`
- *   (with: <names>)     excludes everything it does not list: resets iff the list contains neither
- *                       `rule` nor `all`
- *   no query            defaults to (without: rule): resets
- * Names such as `media` and `supports` concern at-rules only and never decide it.
- */
-function atRootResets(prelude) {
-  const m = /^\(\s*(with|without)\s*:\s*([^()]*)\)$/i.exec(prelude);
-  if (!m || m[2].includes(UNKNOWN)) return null;
-  const names = m[2].toLowerCase().split(/[\s,]+/).filter(Boolean);
-  if (names.length === 0) return null;
-  const listsRule = names.includes("rule") || names.includes("all");
-  return m[1].toLowerCase() === "without" ? listsRule : !listsRule;
-}
-
-/** At-rules whose contents Sass does NOT wrap in the enclosing style rule (vendor prefix ignored). */
-const ROOT_EMITTED_AT_RULES = new Set(["keyframes", "font-face"]);
-/** The at-rules whose contents are selector context: a conditional group rule wraps its rules and declarations. */
-const GROUP_AT_RULES = new Set(["media", "supports", "container", "layer", "document", "starting-style"]);
-const OPAQUE_AT_RULES = new Set(["include", "each", "if", "else", "for", "while", "function", "mixin", "content", "return", "scope"]);
-
-/** Split on commas outside parentheses and brackets. */
-function splitSelectorList(selector) {
-  const parts = [];
-  let depth = 0;
-  let current = "";
-  for (const ch of selector) {
-    if (ch === "(" || ch === "[") depth++;
-    else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
-    if (ch === "," && depth === 0) {
-      parts.push(current);
-      current = "";
-    } else current += ch;
-  }
-  parts.push(current);
-  return parts.map((part) => part.trim()).filter((part) => part.length > 0);
-}
-
-/** A selector head split on top-level commas, with each part's [start, end) offsets in the head. */
-function headPartRanges(head) {
-  const ranges = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < head.length; i++) {
-    const ch = head[i];
-    if (ch === "(" || ch === "[") depth++;
-    else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
-    else if (ch === "," && depth === 0) {
-      ranges.push([start, i]);
-      start = i + 1;
-    }
-  }
-  ranges.push([start, head.length]);
-  return ranges.filter(([a, b]) => head.slice(a, b).trim().length > 0);
-}
-
-/** "interpolation" | "comment" | null for one raw part of a selector head. */
-const ATTRIBUTE_RAW = /^\s*[A-Za-z_-][\w-]*\s*(?:[~|^$*]?=\s*(?:"[^"]*"|'[^']*'|[A-Za-z_-][\w-]*)\s*[iIsS]?)?$/;
-
-function headPartReason(rawPart) {
-  // comments LEADING the part are not inside it (and may mention anything)
-  const inner = rawPart.replace(/^(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*(?:\n|$))*/, "");
-  if (inner.includes("#{") || inner.includes("@{")) return "interpolation";
-  // Sass allows the parent selector only at the start of a compound (span& and .a& are errors)
-  if (/[^\s>+~,(&]&/.test(inner.replace(/\[[^\]]*\]/g, ""))) return "syntax";
-  // an attribute selector is validated against the RAW text, where a quoted value is still a quoted value
-  for (const m of inner.matchAll(/\[([^\]]*)\]/g)) if (!ATTRIBUTE_RAW.test(m[1])) return "syntax";
-  // a comment INSIDE the part would be replaced by padding that reads as a combinator;
-  // quoted attribute values are data
-  const unquoted = inner.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, "");
-  return unquoted.includes("/*") || unquoted.includes("//") ? "comment" : null;
-}
-
-/**
- * The head-written reason of every composed branch. Branch k is part Math.floor(k / parents) crossed with
- * parent k % parents (composeSelectors' order), so a part's reason is replicated across its parent
- * compositions and a parent's across its parts. When the parts cannot be lined up the whole rule is
- * flagged if any part is.
- */
-function branchReasons(composed, resolvedHead, rawHead, parentCount, parentReasons) {
-  // an empty member (a leading, trailing or repeated comma) makes the whole selector list invalid
-  if (resolvedHead.trim().length > 0 && resolvedHead.split(",").some((part, i, all) => part.trim() === "" && all.length > 1)) {
-    return composed.map(() => "syntax");
-  }
-  const ranges = headPartRanges(resolvedHead);
-  const partReasons = ranges.map(([a, b]) => headPartReason(rawHead.slice(a, b)));
-  if (composed.length === ranges.length * parentCount) {
-    return composed.map((_, k) => partReasons[Math.floor(k / parentCount)] ?? parentReasons[k % parentCount] ?? null);
-  }
-  const any = partReasons.find((r) => r !== null) ?? parentReasons.find((r) => r !== null) ?? null;
-  return composed.map(() => any);
-}
-
-/** Bounds on the work per rule: a longer composed list, or deeper nesting, is routed to unexaminable. */
-const MAX_COMPOSED = 256;
-const MAX_DEPTH = 32;
-const OVER_CAP = "";
-const TOO_DEEP = "";
-
-function composeSelectors(selector, parents, reset = false) {
-  const composed = [];
-  const parts = splitSelectorList(selector);
-  if (parts.length * parents.length > MAX_COMPOSED) return [OVER_CAP];
-  for (const part of parts) {
-    for (const parent of parents) {
-      // at the stylesheet root there is no parent: a top-level & is invalid Sass and stays unresolved (off the list)
-      if (part.includes("&")) composed.push(part.replaceAll("&", parent === "" ? "&" : parent));
-      else composed.push(parent === "" || reset ? part : `${parent} ${part}`);
-    }
-  }
-  return composed;
-}
-
-/**
  * True when the ring width a declaration block `@apply`s ends up non-zero.
  *
  * Model, from the Tailwind v3 documentation (https://v3.tailwindcss.com/docs/functions-and-directives):
@@ -776,8 +495,8 @@ function appliesRingWidth(body) {
  *
  * DECIDED (one block, plain literal values):
  *   - a style rule whose selector branches are simple selectors (type, class, id, attribute, universal,
- *     combinators) with pseudo-classes from DECIDED_PSEUDO_CLASSES, pseudo-elements from
- *     DECIDED_PSEUDO_ELEMENTS, and `:not(:focus-visible)`;
+ *     combinators) with pseudo-classes from the parser's decided pseudo-class list, pseudo-elements from
+ *     its decided pseudo-element list, and `:not(:focus-visible)`;
  *   - the rule removes the outline with exactly one `outline` declaration whose value is `none` or `0`;
  *   - a replacement indicator is a declaration of box-shadow / border / border-color / border-bottom /
  *     background / background-color / text-decoration with a
@@ -786,14 +505,6 @@ function appliesRingWidth(body) {
  *   - SCSS interpolation whose value is statically readable (`#{none}`, quoted literals), and nesting
  *     whose enclosing rules declare nothing the nested rule could inherit.
  * ---------------------------------------------------------------------------------------------- */
-
-/** Pseudo-classes and pseudo-elements the selector reading decides; any other is off the list. */
-const DECIDED_PSEUDO_CLASSES = new Set([
-  "focus", "focus-visible", "focus-within", "hover", "active", "visited", "link", "disabled", "enabled",
-  "checked", "required", "optional", "invalid", "valid", "read-only", "read-write", "placeholder-shown",
-  "first-child", "last-child", "only-child", "first-of-type", "last-of-type", "only-of-type", "empty", "target",
-]);
-const DECIDED_PSEUDO_ELEMENTS = new Set(["before", "after", "first-line", "first-letter", "placeholder", "selection", "marker"]);
 
 /** Each reason a form is routed to detectorsUnexaminable. The text is part of the contract. */
 const UNEXAMINABLE_REASONS = {
@@ -903,123 +614,6 @@ function mayBeFocusRule(selector) {
     /:(is|where|not|has|matches|host|host-context|nth-[a-z-]+|-webkit-any|-moz-any)\b/i.test(selector) ||
     /\(/.test(selector)
   );
-}
-
-/** Why a selector branch is outside the closed list, or null when it is a decided form. */
-/**
- * The decided selector syntax, positively recognised: compounds of an optional type or universal selector and
- * any number of #id, .class, [attribute], :pseudo-class and ::pseudo-element parts, joined by a descendant,
- * child, next-sibling or subsequent-sibling combinator (a leading one is allowed: a nested rule). A selector
- * that does not match (`:focus..x`, `a >> b`, a trailing combinator) is not valid CSS or is not recognised.
- */
-const WELL_FORMED_SELECTOR = (() => {
-  const ident = "-?[A-Za-z_][\\w-]*";
-  const simple = "(?:#" + ident + "|\\." + ident + "|\\[[^\\]]*\\]|::?" + ident + "(?:\\([^()]*\\))?)";
-  const compound = "(?:(?:\\*|" + ident + ")" + simple + "*|" + simple + "+)";
-  const combinator = "(?:\\s*[>+~]\\s*|\\s+)";
-  return new RegExp("^\\s*" + compound + "(?:" + combinator + compound + ")*\\s*$");
-})();
-// the structure view blanks a quoted value (quotes included) to two or more spaces, so a value is an identifier
-// or a blanked string; `[foo=]` has neither
-const ATTRIBUTE = /^\s*[A-Za-z_-][\w-]*\s*(?:[~|^$*]?=\s*(?: {2,}|[A-Za-z_-][\w-]*)\s*(?:[iIsS])?)?$/;
-
-const KNOWN_FUNCTIONAL_PSEUDO = new Set([
-  "is", "where", "not", "has", "matches", "host", "host-context", "nth-child", "nth-last-child", "nth-of-type",
-  "nth-last-of-type", "lang", "dir", "-webkit-any", "-moz-any",
-]);
-
-/**
- * The argument grammar of every known functional pseudo-class other than nth-*: `:dir()` takes ltr or rtl, `:lang()`
- * a comma list of language ranges, and each selector-list form a comma list of positively recognised selectors with
- * no empty member. An argument that does not fit is invalid, so the browser discards the whole selector list.
- */
-function functionalArgumentValid(name, argument) {
-  if (name === "dir") return /^(?:ltr|rtl)$/i.test(argument);
-  if (name === "lang") return argument.split(",").every((range) => /^[A-Za-z*][\w*-]*$/.test(range.trim()));
-  const members = [];
-  let depth = 0;
-  let current = "";
-  for (const ch of argument) {
-    if (ch === "(" || ch === "[") depth++;
-    else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
-    if (ch === "," && depth === 0) {
-      members.push(current);
-      current = "";
-    } else current += ch;
-  }
-  members.push(current);
-  // :has() takes relative selectors, which may start with a combinator
-  const relative = (member) => (name === "has" ? member.replace(/^\s*[>+~]\s*/, "") : member);
-  return members.every((member) => member.trim() !== "" && WELL_FORMED_SELECTOR.test(relative(member)));
-}
-
-/**
- * True when a selector names a pseudo-class or pseudo-element that is not known to be valid: the browser discards
- * a selector list that holds an invalid member, so uncertainty in ONE member leaves the whole list undecided.
- */
-function hasUnknownPseudoName(selector) {
-  // Attribute selectors are masked (same length) only to find pseudo names and balance parentheses; the
-  // argument that is validated is sliced from the ORIGINAL text, so `:not([disabled])` keeps its argument.
-  const masked = selector.replace(/\[[^\]]*\]/g, (attribute) => "_".repeat(attribute.length));
-  for (const m of masked.matchAll(/(::?)([A-Za-z-]+)(\()?/g)) {
-    const name = m[2].toLowerCase();
-    if (m[1] === "::") {
-      if (!DECIDED_PSEUDO_ELEMENTS.has(name)) return true;
-    } else if (m[3] === "(") {
-      if (!KNOWN_FUNCTIONAL_PSEUDO.has(name)) return true;
-      // its argument must be balanced, non-empty and, for the nth-* family, an An+B expression
-      let depth = 1;
-      let end = m.index + m[0].length;
-      for (; end < masked.length && depth > 0; end++) {
-        if (masked[end] === "(") depth++;
-        else if (masked[end] === ")") depth--;
-      }
-      const argument = depth === 0 ? selector.slice(m.index + m[0].length, end - 1).trim() : "";
-      if (argument === "") return true;
-      if (/^nth-/.test(name) && !/^(?:even|odd|[+-]?\d*n(?:\s*[+-]\s*\d+)?|[+-]?\d+)(?:\s+of\s+[\s\S]+)?$/i.test(argument)) return true;
-      // the `of` selector list is part of the selector: a list holding an invalid member is discarded whole
-      const ofClause = /^nth-/.test(name) ? /\s+of\s+([\s\S]+)$/i.exec(argument) : null;
-      if (ofClause && !functionalArgumentValid("is", ofClause[1])) return true;
-      if (!/^nth-/.test(name) && !functionalArgumentValid(name, argument)) return true;
-    } else if (!DECIDED_PSEUDO_CLASSES.has(name) && !["before", "after", "first-line", "first-letter"].includes(name)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function offListSelector(selector) {
-  if (selector.includes(OVER_CAP) || selector.includes(TOO_DEEP)) return UNEXAMINABLE_REASONS.selectorBound;
-  if (selector.includes(UNKNOWN)) return UNEXAMINABLE_REASONS.selectorInterpolation;
-  if (selector.includes("\\")) return UNEXAMINABLE_REASONS.selectorEscape;
-  if (PLACEHOLDER.test(selector)) return UNEXAMINABLE_REASONS.selectorPlaceholder;
-  const rest = selector
-    .replace(/\[[^\]]*\]/g, "")
-    .replace(/:not\(\s*:focus-visible\s*\)/gi, "");
-  if (/[()&]/.test(rest)) return UNEXAMINABLE_REASONS.selectorFunctional;
-  for (const m of rest.matchAll(/(::?)([A-Za-z-]+)/g)) {
-    const name = m[2].toLowerCase();
-    const legacy = ["before", "after", "first-line", "first-letter"].includes(name);
-    if (m[1] === "::" ? !DECIDED_PSEUDO_ELEMENTS.has(name) : !DECIDED_PSEUDO_CLASSES.has(name) && !legacy) {
-      return UNEXAMINABLE_REASONS.selectorFunctional;
-    }
-  }
-  // a pseudo-element cannot be the left side of a combinator: only the last compound may hold one
-  const compounds = selectorCompounds(selector);
-  for (const compound of compounds.slice(0, -1)) {
-    if (/::|:(before|after|first-line|first-letter)(?![A-Za-z-])/i.test(compound)) return UNEXAMINABLE_REASONS.selectorSyntax;
-  }
-  // within a compound only pseudo-classes may follow a pseudo-element (.x::before.foo and ::before::after are errors)
-  for (const compound of compounds) {
-    const element = /(?:::[A-Za-z-]+|:(?:before|after|first-line|first-letter)(?![A-Za-z-]))/i.exec(compound);
-    if (element !== null && !/^(?::(?:hover|active|focus|focus-visible)(?![A-Za-z-]))*$/i.test(compound.slice(element.index + element[0].length))) {
-      return UNEXAMINABLE_REASONS.selectorSyntax;
-    }
-  }
-  // the remaining syntax must be positively recognised, attribute selectors included
-  for (const m of selector.matchAll(/\[([^\]]*)\]/g)) if (!ATTRIBUTE.test(m[1])) return UNEXAMINABLE_REASONS.selectorSyntax;
-  if (!WELL_FORMED_SELECTOR.test(selector)) return UNEXAMINABLE_REASONS.selectorSyntax;
-  return null;
 }
 
 /**
@@ -1283,7 +877,7 @@ function declaresStyle(declarations) {
 function nestingReason(node, hasIndicator = false) {
   // `@at-root :focus { }` emits its selector at the root: it is itself the boundary, nothing above is inherited
   if (node.atRule === "at-root" && /^\s*@at-root\s*[^(\s]/i.test(node.selector)) return null;
-  for (let ancestor = node.parent, k = 0; ancestor && k <= MAX_DEPTH; ancestor = ancestor.parent, k++) {
+  for (let ancestor = node.parent, k = 0; ancestor && k <= LIMITS.depth; ancestor = ancestor.parent, k++) {
     // an @at-root that drops style rules emits what is inside at the root: nothing above it is inherited
     if (ancestor.atRule === "at-root" && ancestor.ctx.reset) break;
     if (ancestor.atRule === "layer") return UNEXAMINABLE_REASONS.nested;
@@ -1670,7 +1264,7 @@ export const DETECTORS = [
       const enclosesOpaque = new Set();
       for (const n of nodes) {
         if (n.opaque && !(n.parent && n.parent.opaque)) {
-          for (let a = n.parent, k = 0; a && k <= MAX_DEPTH; a = a.parent, k++) enclosesOpaque.add(a);
+          for (let a = n.parent, k = 0; a && k <= LIMITS.depth; a = a.parent, k++) enclosesOpaque.add(a);
         }
       }
       // A nested property block (`outline: { style: none }`) may restore or remove the indicator the
