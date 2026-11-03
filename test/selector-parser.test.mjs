@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifySelector, composeBounded, LIMITS, OVER_CAP, satAdd, satMul } from "../scripts/lib/selector-parser.mjs";
+import { classifySelector, composeBounded, splitHead, byteLength, LIMITS, OVER_CAP, satAdd, satMul } from "../scripts/lib/selector-parser.mjs";
 
 const cls = (t, o) => classifySelector(t, o);
 
@@ -93,4 +93,51 @@ test("1 MB head is bound without scanning cost", () => {
   const t0 = Date.now();
   assert.equal(cls("a,".repeat(500000)), "bound");
   assert.ok(Date.now() - t0 < 200);
+});
+
+import { parseBlocks } from "../scripts/lib/rule-tree.mjs";
+
+test("mutation kills: byte length, saturating multiply, exact stylesheet budget", () => {
+  assert.equal(byteLength("\u{1F600}"), 4);
+  assert.equal(byteLength("é"), 2);
+  assert.equal(byteLength("€"), 3);
+  assert.equal(satMul(3, 4, 10), 11);
+  const room = (spent, parent, head) => composeBounded(head, [parent], false, { composedBytes: spent });
+  // ".a .b" is 5 bytes: exactly filling the stylesheet total is read, one byte over is bound
+  assert.deepEqual(room(65536 - 5, ".a", ".b"), [".a .b"]);
+  assert.deepEqual(room(65536 - 4, ".a", ".b"), [OVER_CAP]);
+});
+
+test("mutation kills: argument grammars", () => {
+  for (const s of [":is(.a,,.b)", ":is(,.a)", ":lang(n odd)", ":lang(en,)", ":dir()", ":nth-of-type(2n of .a)", "[a~b]", "[a~bc]", "[a^]", ":foo(\"x)", ":nth-child(2n+)"]) {
+    assert.equal(classifySelector(s), "malformed", s);
+  }
+  assert.equal(classifySelector(".\u00e9:focus"), "syntax");
+  assert.equal(classifySelector("\u00e9:focus"), "syntax");
+  assert.equal(classifySelector(":lang(en, fr)"), "functional");
+});
+
+test("mutation kills: a head with no parent, and a leading combinator with &", () => {
+  assert.equal(classifySelector("&:focus", { head: true, hasParent: false }), "malformed");
+  assert.equal(classifySelector("> .a", { head: true, hasParent: false }), "malformed");
+  assert.equal(classifySelector("&:focus", { head: true, hasParent: true }), null);
+  assert.equal(classifySelector("> .a &", { head: true, hasParent: true }), "malformed");
+  assert.equal(classifySelector("> .a", { head: true, hasParent: true }), null);
+});
+
+test("mutation kills: head cap, refused parents, quoted separators", () => {
+  const wide = Array.from({ length: 200 }, (_, i) => ".c".padEnd(24, "x") + (i % 10)).join(",");
+  assert.equal(wide.length > 4096, true);
+  assert.deepEqual(composeBounded(wide, [""], false, { composedBytes: 0 }), [OVER_CAP]);
+  assert.deepEqual(composeBounded(".x", [OVER_CAP], false, { composedBytes: 0 }), [OVER_CAP]);
+  assert.equal(splitHead('[a=","], :focus').length, 2);
+  assert.equal(splitHead('[a="]"], :focus').length, 2);
+});
+
+test("mutation kills: the rule tree marks root parents, depth and bound reasons", () => {
+  assert.equal(parseBlocks("&:focus{outline:none;}")[0].reasons[0], "malformed");
+  assert.equal(parseBlocks("+ .c:focus{outline:none;}")[0].reasons[0], "malformed");
+  const deep = parseBlocks("a{".repeat(33) + "}".repeat(33));
+  assert.equal(deep[32].reasons[0], "bound");
+  assert.equal(deep[31].reasons[0], null);
 });

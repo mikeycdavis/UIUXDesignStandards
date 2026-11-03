@@ -174,3 +174,53 @@ test("#40 AC1: the exact reproduction with :focus-visible is a finding", async (
   const r = await audit(":focus-visible {\n  outline: none;\n  @apply ring-0 #{!important};\n  @apply ring-2;\n}\n");
   assert.equal(r.findings.length, 1);
 });
+
+test("E1: an escape contributes no evidence and is never decoded; it does not suppress an independently decided branch", async () => {
+  const ESC = /CSS escape/;
+  for (const head of [".a\\+b, :focus-visible", ".a\\:b, :focus-visible", ":focus, .a\\\\"]) {
+    const r = await audit(`${head} { outline: none; }\n`);
+    assert.equal(r.findings.length, 1, head);
+    assert.match(r.unexaminable[0], ESC, head);
+  }
+  // an escape-only list: nothing decides, and an escaped spelling of focus is not read as focus
+  for (const head of [".a\\+b", ".\\66 ocus", ":\\66 ocus"]) await undecided(`${head} { outline: none; }\n`, ESC);
+  // a malformed member still undecides the whole list, escape or not
+  await undecided(".a\\+b, :focus-visible, { outline: none; }\n", REASONS.malformed);
+});
+
+test("reason precedence: parserBound, selectorMalformed, comment/interpolation, escape/placeholder, functional/syntax", async () => {
+  const list = (n) => Array.from({ length: n }, (_, i) => `.c${i}`).join(",");
+  await undecided(`${list(256)}, :focus, { outline: none; }\n`, REASONS.bound); // bound beats malformed
+  await undecided("a/**/b, :focus, { outline: none; }\n", REASONS.malformed); // malformed beats comment
+  await undecided("a/**/.a\\+b:focus { outline: none; }\n", /comment inside/); // comment beats escape
+  await undecided("#{$x}.a\\+b:focus { outline: none; }\n", REASONS.interpolation); // interpolation beats escape
+  await undecided(".a\\+b%ph:focus { outline: none; }\n", /CSS escape/); // escape beats placeholder
+  await undecided(":focus:is(.a) ns|a { outline: none; }\n", REASONS.functional); // functional beats syntax
+  // a rule beneath a malformed parent stays malformed, even with its own comment
+  await undecided("a, { .b/**/.c:focus { outline: none; } }\n", REASONS.malformed);
+  // valid-but-unsupported is never promoted to malformed
+  for (const head of [":foo", ":focus:is(.a)", "ns|a:focus", ".x::before:first-child:focus"]) {
+    const r = await audit(`${head} { outline: none; }\n`);
+    assert.equal(r.unexaminable.some((u) => REASONS.malformed.test(u)), false, head);
+  }
+});
+
+test("ambiguous pseudo forms stay valid-but-unsupported: a reason, never a finding or a clean result", async () => {
+  // a pseudo-class other than the decided ones after a pseudo-element: list-invalid, unlisted syntax
+  await undecided(":focus, .x::before:first-child { outline: none; }\n", REASONS.syntax);
+  await undecided(".x::before:focus-within:focus { outline: none; }\n", REASONS.syntax);
+  // a pseudo-element inside a functional argument: valid-but-unsupported, its own branch is undecided
+  const r = await audit(":focus:not(::before) { outline: none; }\n");
+  assert.deepEqual(r.findings, []);
+  assert.match(r.unexaminable[0], REASONS.functional);
+  const q = await audit(":focus:has(> ::before) { outline: none; }\n");
+  assert.deepEqual(q.findings, []);
+  assert.match(q.unexaminable[0], REASONS.functional);
+});
+
+test("mutation kills (public path): wide head over 4,096 bytes, non-ASCII, malformed beats comment across parts", async () => {
+  const wide = Array.from({ length: 200 }, (_, i) => ".c".padEnd(24, "x") + (i % 10)).join(",");
+  await undecided(`${wide}, :focus { outline: none; }\n`, REASONS.bound);
+  await undecided(".\u00e9:focus { outline: none; }\n", REASONS.syntax);
+  await undecided(":focus/**/.a, :hover, [x=] { outline: none; }\n", REASONS.malformed);
+});
