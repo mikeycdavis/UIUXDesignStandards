@@ -141,3 +141,16 @@ test("mutation kills: the rule tree marks root parents, depth and bound reasons"
   assert.equal(deep[32].reasons[0], "bound");
   assert.equal(deep[31].reasons[0], null);
 });
+
+test("escapes and placeholders are scanned, never decoded: malformed beats them, and a lone backslash is malformed", () => {
+  assert.equal(classifySelector(".a\\:b [x=]"), "malformed");
+  assert.equal(classifySelector("%ph .a&", { head: true }), "malformed");
+  assert.equal(classifySelector("%ph [x"), "malformed");
+  assert.equal(classifySelector(".a\\"), "malformed");
+  assert.equal(classifySelector(".a\\:b"), "escape");
+  assert.equal(classifySelector(".\\31 x"), "escape");
+  assert.equal(classifySelector(":\\66 ocus"), "escape");
+  assert.equal(classifySelector("%ph"), "placeholder");
+  assert.equal(classifySelector("a%ph:focus"), "placeholder");
+  assert.equal(classifySelector(".a\\:b %ph"), "escape");
+});

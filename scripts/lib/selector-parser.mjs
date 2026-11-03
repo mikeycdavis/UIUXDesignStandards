@@ -104,15 +104,13 @@ export function analyzeSelector(text, options = {}) {
   const head = options.head === true;
   const hasParent = options.hasParent !== false; // a head with no parent selector: `&` and a leading combinator are invalid
   const depthUsed = options.depthUsed ?? 0;
-  const state = { functional: false, syntax: false, misplaced: false, unknownName: false };
+  const state = { functional: false, syntax: false, misplaced: false, unknownName: false, escape: false, placeholder: false };
   const result = (kind) => ({ kind, unknownName: state.unknownName });
   if (text.includes(OVER_CAP) || text.includes(TOO_DEEP) || byteLength(text) > LIMITS.headBytes) return result("bound");
   if (text.includes(UNKNOWN)) {
     state.unknownName = unknownInsideParens(text); // an unknowable function argument may be invalid
     return result("interpolation");
   }
-  if (text.includes("\\")) return result("escape");
-  if (hasPlaceholder(text)) return result("placeholder");
   if (text.trim() === "") return result("malformed");
 
   const n = text.length;
@@ -228,11 +226,13 @@ export function analyzeSelector(text, options = {}) {
       i++;
       continue;
     }
-    if (isIdentStart(c) || isNonAscii(c)) {
+    if (isIdentStart(c) || isNonAscii(c) || c === "\\") {
       if (frame.compound) return result("malformed"); // a type selector only starts a compound
       if (afterElement) state.misplaced = true;
       const end = readIdent(text, i);
+      if (end.bad) return result("malformed");
       if (end.nonAscii) state.syntax = true;
+      if (end.escape) state.escape = true;
       frame.compound = true;
       frame.simple.push(text.slice(i, end.index).toLowerCase());
       i = end.index;
@@ -240,11 +240,13 @@ export function analyzeSelector(text, options = {}) {
     }
     if (c === "#" || c === ".") {
       const start = i + 1;
-      if (!(isIdentStart(text[start] ?? "") || isNonAscii(text[start] ?? ""))) return result("malformed"); // `.` and `:focus..x`
+      if (!(isIdentStart(text[start] ?? "") || isNonAscii(text[start] ?? "") || text[start] === "\\")) return result("malformed"); // `.` and `:focus..x`
       if (text[start] === "-" && !(isIdentStart(text[start + 1] ?? "") || isNonAscii(text[start + 1] ?? ""))) return result("malformed");
       if (afterElement) state.misplaced = true;
       const end = readIdent(text, start);
+      if (end.bad) return result("malformed");
       if (end.nonAscii) state.syntax = true;
+      if (end.escape) state.escape = true;
       frame.compound = true;
       frame.simple.push(c + text.slice(start, end.index).toLowerCase());
       i = end.index;
@@ -256,7 +258,12 @@ export function analyzeSelector(text, options = {}) {
       frame.compound = true;
       frame.simple.push("&");
       i++;
-      if (i < n && (isIdentChar(text[i]) || isNonAscii(text[i]))) i = readIdent(text, i).index;
+      if (i < n && (isIdentChar(text[i]) || isNonAscii(text[i]) || text[i] === "\\")) {
+        const suffix = readIdent(text, i);
+        if (suffix.bad) return result("malformed");
+        if (suffix.escape) state.escape = true;
+        i = suffix.index;
+      }
       continue;
     }
     if (c === "[") {
@@ -271,8 +278,10 @@ export function analyzeSelector(text, options = {}) {
     if (c === ":") {
       const element = text[i + 1] === ":";
       const nameStart = i + (element ? 2 : 1);
-      if (!isIdentStart(text[nameStart] ?? "")) return result("malformed");
+      if (!(isIdentStart(text[nameStart] ?? "") || text[nameStart] === "\\")) return result("malformed");
       const nameEnd = readIdent(text, nameStart);
+      if (nameEnd.bad) return result("malformed");
+      if (nameEnd.escape) state.escape = true; // an escaped name is never decoded: valid, not decided
       const name = text.slice(nameStart, nameEnd.index).toLowerCase();
       if (nameEnd.nonAscii) state.syntax = true;
       i = nameEnd.index;
@@ -302,10 +311,10 @@ export function analyzeSelector(text, options = {}) {
         continue;
       }
       if (element) {
-        if (!DECIDED_PSEUDO_ELEMENTS.has(name)) state.functional = state.unknownName = true;
+        if (!nameEnd.escape && !DECIDED_PSEUDO_ELEMENTS.has(name)) state.functional = state.unknownName = true;
         frame.simple.push("::" + name);
       } else {
-        if (!DECIDED_PSEUDO_CLASSES.has(name) && !LEGACY_PSEUDO_ELEMENTS.has(name)) state.functional = state.unknownName = true;
+        if (!nameEnd.escape && !DECIDED_PSEUDO_CLASSES.has(name) && !LEGACY_PSEUDO_ELEMENTS.has(name)) state.functional = state.unknownName = true;
         frame.simple.push(":" + name);
       }
       continue;
@@ -317,6 +326,15 @@ export function analyzeSelector(text, options = {}) {
       i++;
       continue;
     }
+    if (c === "%" && isIdentStart(text[i + 1] ?? "") && !isDigit(text[i - 1] ?? "") && text[i - 1] !== ".") {
+      // a Sass placeholder (`50%` is a keyframe selector, not one): valid, never decided
+      const end = readIdent(text, i + 1);
+      if (end.bad) return result("malformed");
+      state.placeholder = true;
+      frame.compound = true;
+      i = end.index;
+      continue;
+    }
     return result("malformed"); // any other character cannot start a selector part
   }
 
@@ -324,6 +342,8 @@ export function analyzeSelector(text, options = {}) {
   const top = frames[0];
   if (top.pending || top.memberStart) return result("malformed"); // a trailing combinator, or nothing at all
 
+  if (state.escape) return result("escape");
+  if (state.placeholder) return result("placeholder");
   if (state.functional) return result("functional");
   if (state.misplaced || state.syntax) return result("syntax");
   return result(null);
@@ -403,11 +423,33 @@ const isAlpha = (c) => (c >= "A" && c <= "Z") || (c >= "a" && c <= "z");
 function readIdent(text, from) {
   let i = from;
   let nonAscii = false;
-  while (i < text.length && (isIdentChar(text[i]) || isNonAscii(text[i]))) {
+  let escape = false;
+  let bad = false;
+  while (i < text.length && (isIdentChar(text[i]) || isNonAscii(text[i]) || text[i] === "\\")) {
+    if (text[i] === "\\") {
+      // an escape is skipped as one token and never decoded: a backslash, then up to six hex digits and one
+      // trailing space, or any one other character; a backslash at the end of the text or before a newline is invalid
+      escape = true;
+      i++;
+      const first = text[i] ?? "";
+      if (first === "" || first === "\n" || first === "\r" || first === "\f") {
+        bad = true;
+        break;
+      }
+      if (/[0-9a-fA-F]/.test(first)) {
+        let digits = 0;
+        while (digits < 6 && /[0-9a-fA-F]/.test(text[i] ?? "")) {
+          i++;
+          digits++;
+        }
+        if (text[i] === " " || text[i] === "\t") i++;
+      } else i++;
+      continue;
+    }
     if (isNonAscii(text[i])) nonAscii = true;
     i++;
   }
-  return { index: i, nonAscii };
+  return { index: i, nonAscii, escape, bad };
 }
 
 /** The index after an `[attribute]` selector starting at text[from] === "[", or -1 when it is incomplete. */
@@ -483,17 +525,6 @@ function readAnPlusB(text, from) {
     return i;
   }
   return hasDigits ? i : -1;
-}
-
-/** A Sass placeholder selector: `%name` inside a compound (50% is a keyframe selector). */
-function hasPlaceholder(text) {
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] !== "%") continue;
-    const before = text[i - 1] ?? "";
-    const after = text[i + 1] ?? "";
-    if (isIdentStart(after) && !isDigit(before) && before !== ".") return true;
-  }
-  return false;
 }
 
 // ---------------------------------------------------------------------------------------------- composition
