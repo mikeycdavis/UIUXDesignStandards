@@ -160,7 +160,11 @@ export function analyzeSelector(text, options = {}) {
       continue;
     }
     if (c === ">" || c === "+" || c === "~") {
-      if (frame.pending) return result("malformed"); // two combinators in a row
+      if (frame.pending) {
+        // two combinators in a row: CSS and Less reject it; Dart Sass omits the member from its output (pinned 1.77.8), keeps its siblings
+        if (mode !== "sass" || frames.length !== 1) return result("malformed");
+        state.soft = state.splice = true;
+      }
       if (frame.memberStart && !frame.leadingCombinatorAllowed) return result("malformed"); // a leading combinator
       if (frame.memberStart) frame.leading = true; // a leading combinator may not be combined with `&`
       if (frame.kind === "lang" || frame.kind === "dir") return result("malformed");
@@ -247,7 +251,7 @@ export function analyzeSelector(text, options = {}) {
       if (afterElement) state.misplaced = true;
       const end = readIdent(text, i);
       if (end.bad) return result("malformed");
-      if (end.nonAscii) state.syntax = true;
+      if (end.nonAscii) state.soft = true; // a valid non-ASCII name: not decided, and a browser keeps the rest of the list
       if (end.escape) state.escape = true;
       frame.compound = true;
       frame.simple.push(text.slice(i, end.index).toLowerCase());
@@ -261,7 +265,7 @@ export function analyzeSelector(text, options = {}) {
       if (afterElement) state.misplaced = true;
       const end = readIdent(text, start);
       if (end.bad) return result("malformed");
-      if (end.nonAscii) state.syntax = true;
+      if (end.nonAscii) state.soft = true; // a valid non-ASCII name: not decided, and a browser keeps the rest of the list
       if (end.escape) state.escape = true;
       frame.compound = true;
       frame.simple.push(c + text.slice(start, end.index).toLowerCase());
@@ -274,9 +278,7 @@ export function analyzeSelector(text, options = {}) {
         // no parent to name, not at the start of a compound, or after a leading combinator: an error in Sass, but valid CSS
         // (`:scope`, a nesting selector inside a compound, `> &`) and valid Less, which the detector does not model
         if (mode === "sass") return result("malformed");
-        state.soft = state.splice = true;
-        // Dart Sass and Less both emit `> &` as invalid CSS, so only CSS (Chromium accepts it) keeps it list-safe
-        if (frame.leading && mode === "less") state.syntax = true;
+        state.soft = state.splice = true; // `> &` is accepted by Chromium, Less and CSS alike: valid, not modelled
       }
       frame.compound = true;
       frame.simple.push("&");
@@ -302,7 +304,7 @@ export function analyzeSelector(text, options = {}) {
     if (c === ":") {
       const element = text[i + 1] === ":";
       const nameStart = i + (element ? 2 : 1);
-      if (!(isIdentStart(text[nameStart] ?? "") || text[nameStart] === "\\")) return result("malformed");
+      if (!(isIdentStart(text[nameStart] ?? "") || isNonAscii(text[nameStart] ?? "") || text[nameStart] === "\\")) return result("malformed"); // a non-ASCII name is a valid, unlisted name
       const nameEnd = readIdent(text, nameStart);
       if (nameEnd.bad) return result("malformed");
       if (nameEnd.escape) state.escape = true; // an escaped name is never decoded: valid, not decided
@@ -368,9 +370,10 @@ export function analyzeSelector(text, options = {}) {
   const top = frames[0];
   if (top.memberStart) return result("malformed"); // nothing at all
   if (top.pending) {
-    // a trailing combinator: invalid CSS and an error in Sass, but Less drops it (`.a >` compiles to `.a`)
-    if (mode !== "less") return result("malformed");
-    state.soft = state.splice = true; // and what is nested under it composes against text the compiler rewrites: not modelled
+    // a trailing combinator: invalid CSS; Less drops it (`.a >` compiles to `.a`) and Dart Sass omits the member or joins it to what is nested
+    // under it (pinned compilers: probe-r6-output.json), so what is emitted is not modelled
+    if (mode === "css") return result("malformed");
+    state.soft = state.splice = true;
   }
 
   if (state.escape) return result("escape");

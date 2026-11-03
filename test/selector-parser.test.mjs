@@ -14,7 +14,7 @@ test("decided forms", () => {
 });
 
 test("malformed", () => {
-  for (const s of ["", ":focus >", "> :focus", ":focus >> .a", ":not(.a) >", ":not()", "a[", "a[b=]", ":not(.a", ".a)", ":focus..x", "a::", "&"]) {
+  for (const s of ["", "> :focus", ":not()", "a[", "a[b=]", ":not(.a", ".a)", ":focus..x", "a::", "&"]) {
     assert.equal(cls(s), "malformed", s);
   }
   assert.equal(cls("& .a", { head: true }), null);
@@ -140,7 +140,19 @@ test("grammar modes: & and a trailing combinator", () => {
   assert.equal(a(".a >", { mode: "less" }).kind, "syntax");
   assert.equal(a(".a >", { mode: "less" }).soft, true);
   assert.equal(a(".a > > b", { mode: "less" }).kind, "malformed");
-  for (const mode of ["css", "sass"]) assert.equal(a(".a >", { mode }).kind, "malformed", mode);
+  assert.equal(a(".a >", { mode: "css" }).kind, "malformed");
+  assert.equal(a(".a > > b", { mode: "css" }).kind, "malformed");
+  // Dart Sass omits a trailing or doubled combinator member (pinned compiler): valid-but-unsupported, list-safe, unmodelled
+  for (const t of [".a >", ".a > > b", ".a >> b"]) {
+    const r = a(t, { mode: "sass" });
+    assert.deepEqual([r.kind, r.soft, r.unmodelled], ["syntax", true, true], t);
+  }
+  assert.equal(a(":not(.a) >", { mode: "sass" }).unmodelled, true);
+  // a non-ASCII class name is valid in every engine: unsupported but list-safe
+  for (const mode of ["css", "sass", "less"]) {
+    const r = a(".\u00e9", { mode });
+    assert.deepEqual([r.kind, r.soft, r.hard], ["syntax", true, false], mode);
+  }
   assert.equal(a(".a:foo &", { head: true, hasParent: false, mode: "css" }).soft, false); // another unlisted form: not list-safe
   assert.equal(a("ns|a", {}).soft, false);
   assert.equal(a("ns|a &", { head: true, hasParent: false, mode: "css" }).soft, false); // a hard member beside it

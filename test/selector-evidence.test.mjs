@@ -78,8 +78,19 @@ test("P2 (ancestor): a nested property block makes its owner and every rule nest
 });
 
 test("P2 (trailing combinator): a list holding a structurally invalid member produces no finding", async () => {
-  for (const head of [":focus, :not(.a) >", ":focus >", ", :focus", ":focus >> .a", ":focus, > .a", "> :focus"]) {
+  for (const head of [", :focus", ":focus, > .a", "> :focus"]) {
     await undecided(`${head} { outline: none; }\n`, REASONS.malformed);
+  }
+  // a trailing or doubled combinator: CSS rejects the list; Dart Sass 1.77.8 omits that member and emits its siblings (probe-r6-output.json),
+  // so the member is valid-but-unsupported and a retained decided sibling decides
+  for (const head of [":focus, :not(.a) >", ":focus >", ":focus >> .a", ":focus, .a > > .b"]) {
+    await undecided(`${head} { outline: none; }\n`, REASONS.malformed, "f.css");
+  }
+  for (const head of [":focus >", ":focus >> .a"]) await undecided(`${head} { outline: none; }\n`, REASONS.syntax);
+  for (const head of [":focus, :not(.a) >", ":focus, .b:focus > > .c", ".b:focus > > .c, :focus"]) {
+    const r = await audit(`${head} { outline: none; }\n`);
+    assert.equal(r.findings.length, 1, head);
+    assert.match(r.unexaminable[0], head.includes(":not(") ? REASONS.functional : REASONS.syntax, head);
   }
   // CSS rejects any empty member; Dart Sass drops a trailing or doubled comma (pinned compiler evidence)
   for (const head of [":focus,", ":focus,, .a", ", :focus"]) await undecided(`${head} { outline: none; }\n`, REASONS.malformed, "f.css");
@@ -145,9 +156,12 @@ test("per-extension grammar: a top-level parent reference", async () => {
   // Chromium drops `&-x` and `&b` (a nesting selector is not joined to an identifier); Sass and Less join them
   for (const head of ["&-x", "&b", ".c&-x"]) await undecided(`a { ${head}:focus { outline: none; } }\n`, REASONS.malformed, "f.css");
   for (const head of ["&-x:focus", "&b:focus"]) assert.equal((await audit(`a { ${head} { outline: none; } }\n`, "f.less")).unexaminable.some((u) => REASONS.malformed.test(u)), false);
-  // Dart Sass and Less both emit `> &` as invalid CSS: list-safe only in CSS
-  assert.equal((await audit("a { .c:focus, > &:focus { outline: none; } }\n", "f.css")).findings.length, 1);
-  await undecided("a { .c:focus, > &:focus { outline: none; } }\n", REASONS.syntax, "f.less");
+  // `> &` is accepted by Chromium and by pinned Less 4.2.0 (emitted as `> .a`): valid, not modelled, and a decided sibling decides (E1)
+  for (const file of ["f.css", "f.less"]) {
+    const r = await audit("a { .c:focus, > &:focus { outline: none; } }\n", file);
+    assert.equal(r.findings.length, 1, file);
+    assert.match(r.unexaminable[0], REASONS.syntax, file);
+  }
   // a leading combinator with &: an error in Sass; valid CSS (Chromium accepts `a { > & {} }`) and valid Less, not modelled
   await undecided("a { > &:focus { outline: none; } }\n", REASONS.malformed, "f.scss");
   for (const file of ["f.css", "f.less"]) {
@@ -166,7 +180,10 @@ test("per-extension grammar: empty list members and trailing combinators", async
   assert.equal(beside.findings.length, 1);
   assert.match(beside.unexaminable[0], REASONS.syntax);
   await undecided(".b:focus > > a { outline: none; }\n", REASONS.malformed, "f.less");
-  for (const file of ["f.css", "f.scss"]) await undecided(".b:focus > { outline: none; }\n", REASONS.malformed, file);
+  await undecided(".b:focus > { outline: none; }\n", REASONS.malformed, "f.css");
+  // Dart Sass omits it and emits the siblings
+  await undecided(".b:focus > { outline: none; }\n", REASONS.syntax, "f.scss");
+  assert.equal((await audit(".c:focus, .b > > a { outline: none; }\n", "f.scss")).findings.length, 1);
 });
 
 test("a list that is invalid at run time suppresses its siblings, with the functional or syntax reason, never malformed", async () => {
@@ -227,8 +244,10 @@ test("mutation kills: splice flags beside other syntax, and Less rewriting under
 
 test("a malformed selector never takes its reason from the declarations (outline evidence is read last)", async () => {
   for (const file of ["f.css", "f.scss", "f.less"]) {
-    await undecided(":focus >> a { outline: var(--x); }\n", REASONS.malformed, file);
-    await undecided(":focus >> a { outline: none; outline: var(--x); }\n", REASONS.malformed, file);
+    // Dart Sass omits a doubled combinator member: valid-but-unsupported, so the declaration decides the reason
+    const reason = file === "f.scss" ? /outline is not removed by exactly one/ : REASONS.malformed;
+    await undecided(":focus >> a { outline: var(--x); }\n", reason, file);
+    await undecided(":focus >> a { outline: none; outline: var(--x); }\n", reason, file);
     const bound = Array.from({ length: 257 }, (_, i) => `.c${i}`).join(",");
     await undecided(`${bound}, :focus { outline: var(--x); }\n`, REASONS.bound, file);
   }
@@ -386,5 +405,18 @@ test("the reason shown is the first branch's own top: per-branch precedence, nev
       assert.equal(one.unexaminable.length, 1, x + y);
       assert.match(one.unexaminable[0], text[top], `one member ${x}+${y}`);
     }
+  }
+});
+
+test("a valid non-ASCII name is unsupported but list-safe: no evidence of its own, and a decided sibling still decides (E1)", async () => {
+  for (const file of ["f.css", "f.scss", "f.less"]) {
+    const alone = await audit(".\u00e9:focus { outline: none; }\n", file);
+    assert.deepEqual(alone.findings, [], file);
+    assert.match(alone.unexaminable[0], REASONS.syntax, file);
+    const beside = await audit(".\u00e9:focus, .b:focus { outline: none; }\n", file);
+    assert.equal(beside.findings.length, 1, file);
+    assert.match(beside.unexaminable[0], REASONS.syntax, file);
+    // a non-ASCII pseudo-class NAME is an unlisted pseudo-class, which a browser discards whole
+    await undecided(":focus, :\u00e9 { outline: none; }\n", REASONS.syntax, file);
   }
 });
