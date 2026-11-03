@@ -448,6 +448,10 @@ other than `:hover :active :focus :focus-visible` after a pseudo-element, and a 
 are read as valid-but-unsupported rather than malformed; `:lang(*)` is accepted. A browser's forgiving `:is()` / `:where()` lists
 are not forgiving here: an invalid argument is malformed.
 
+**Escapes, placeholders and unknowable members.** A CSS escape (`\:`, `\31 `) and a Sass placeholder (`%name`) are scanned as single tokens and never decoded: the member is valid but not decided (`escape`, `placeholder`), it contributes no evidence, and it does not suppress a finding that another fully parsed, decided member of the same list establishes. A structurally invalid member anywhere in the list, including inside the member that holds an escape, still makes the whole list `selectorMalformed`; a backslash with nothing valid after it is malformed. A member containing an interpolation or a comment is not scanned (its text is unknowable), so a defect inside that same member is not established; the other members are.
+
+**A parent reference with no parent.** `&` at the stylesheet root (or after `@at-root`) is `selectorMalformed` in every file type, including plain `.css`, where native nesting would accept it: the detector fails closed rather than deciding it.
+
 **Limits** (a change to any of them is a decision, not a tuning): 4,096 bytes per rule head or composed selector; 65,536
 composed bytes per stylesheet, spent in source order; 256 composed branches per rule; depth 32, counting every recursively
 parsed block (style rules, group and other at-rules, property blocks, directive and mixin bodies) and functional-argument

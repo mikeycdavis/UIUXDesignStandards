@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifySelector, composeBounded, splitHead, byteLength, LIMITS, OVER_CAP, satAdd, satMul } from "../scripts/lib/selector-parser.mjs";
+import { analyzeSelector, classifySelector, composeBounded, splitHead, byteLength, LIMITS, OVER_CAP, satAdd, satMul } from "../scripts/lib/selector-parser.mjs";
 
 const cls = (t, o) => classifySelector(t, o);
 
@@ -153,4 +153,12 @@ test("escapes and placeholders are scanned, never decoded: malformed beats them,
   assert.equal(classifySelector("%ph"), "placeholder");
   assert.equal(classifySelector("a%ph:focus"), "placeholder");
   assert.equal(classifySelector(".a\\:b %ph"), "escape");
+});
+
+test("mutation kills: escape in a type selector, percent after a digit, escaped pseudo name is not an unknown name", () => {
+  assert.equal(classifySelector("\\31 x:focus"), "escape");
+  assert.equal(classifySelector("a5%b"), "malformed");
+  assert.equal(classifySelector("50%"), "malformed");
+  assert.equal(analyzeSelector(":\\66 ocus").unknownName, false);
+  assert.equal(analyzeSelector(":foo").unknownName, true);
 });
