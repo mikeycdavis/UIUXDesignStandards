@@ -224,3 +224,11 @@ test("mutation kills (public path): wide head over 4,096 bytes, non-ASCII, malfo
   await undecided(".\u00e9:focus { outline: none; }\n", REASONS.syntax);
   await undecided(":focus/**/.a, :hover, [x=] { outline: none; }\n", REASONS.malformed);
 });
+
+test("a comment hides the meaning of a member, not its structure: a defect in the same member is malformed", async () => {
+  await undecided(":focus, [x=] a/**/b { outline: none; }\n", REASONS.malformed);
+  await undecided("&:focus, [x=] a/**/b { outline: none; }\n".replace("&", "a"), REASONS.malformed);
+  // a comment in an otherwise valid member stays a comment
+  await undecided(":focus/**/.a { outline: none; }\n", /comment inside/);
+  await undecided(":focus >/**/ .a { outline: none; }\n", /comment inside/);
+});

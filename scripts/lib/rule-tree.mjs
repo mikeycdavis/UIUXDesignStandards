@@ -231,6 +231,12 @@ function branchReasons(composed, resolvedHead, rawHead, parentCount, parentReaso
   const ranges = members.filter(([a, b]) => resolvedHead.slice(a, b).trim().length > 0);
   const partReasons = ranges.map(([a, b]) => {
     const written = headPartReason(rawHead.slice(a, b));
+    // a comment makes the member's meaning unknowable, but not its STRUCTURE: the structure view pads it with spaces,
+    // which cannot create a defect, so a defect elsewhere in the same member (`[x=] a/**/b`) is still malformed
+    if (written === "comment") {
+      const padded = classifySelector(resolvedHead.slice(a, b), { head: true, hasParent, depthUsed: depth });
+      return padded === "malformed" ? "malformed" : written;
+    }
     if (written !== null) return written;
     // the RAW part: a quoted attribute value is still a quoted value there (the structure view blanks it)
     const shape = classifySelector(withoutLeadingComments(rawHead.slice(a, b)), { head: true, hasParent, raw: true, depthUsed: depth });
