@@ -119,12 +119,12 @@ test("forgiving lists and :dir(x) are valid-but-unsupported, never malformed", a
 
 test(":is() and :where() drop only the member a browser rejects, so the decided sibling still decides (Chromium keeps these lists)", async () => {
   for (const file of ["f.css", "f.scss", "f.less"]) {
-    for (const member of [":is(::before)", ":where(:foo)", ":is(:lang(*))", ":is(ns|a)", ":where(::before:hover)"]) {
+    for (const member of [":is(::before)", ":where(:foo)", ":is(:foo(1))", ":where(:bar(x))", ":is(:lang(*))", ":is(ns|a)", ":where(::before:hover)"]) {
       const r = await audit(`.b:focus, ${member} { outline: none; }\n`, file);
       assert.equal(r.findings.length, 1, member + file);
     }
   }
-  // a functional pseudo-element may take the user-action pseudo-classes (Chromium accepts `::part(x):hover`)
+  // `::part(x)` is not modelled, so it undecides its list even though Chromium accepts `::part(x):hover`
   assert.equal((await audit(".b:focus, ::part(x):hover { outline: none; }\n")).findings.length, 0); // ::part is not modelled: conservative
 });
 

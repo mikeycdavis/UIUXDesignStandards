@@ -209,7 +209,6 @@ export function analyzeSelector(text, options = {}) {
     if (frames.length === 1 && startsCompound) {
       if (frame.elementInCompound) frame.elementBefore = true;
       frame.elementInCompound = false;
-      frame.functionalElement = false;
       if (frame.elementBefore) state.misplaced = true; // a pseudo-element is on the left of a combinator
     }
 
@@ -317,16 +316,15 @@ export function analyzeSelector(text, options = {}) {
         if (isElement) {
           if (frame.elementInCompound) state.misplaced = true; // two pseudo-elements in one compound
           frame.elementInCompound = true;
-        } else if (afterElement && !(frame.functionalElement && ["hover", "active", "focus", "focus-visible"].includes(name))) {
-          state.misplaced = true; // Chromium drops `::before:hover`; only a functional pseudo-element (`::part(x):hover`) takes these
+        } else if (afterElement) {
+          state.misplaced = true; // Chromium drops `::before:hover`, `::before:focus` and `::before:first-child` whole
         }
       }
       if (text[i] === "(") {
         frame.simple.push(":" + name + "()");
         if (element) {
           // a functional pseudo-element (::part(x)): valid, not decided; its argument is skipped
-          invalidates();
-          frame.functionalElement = true;
+          invalidates(); // not modelled, so conservative: Chromium keeps `::part(x):hover`
           if (!push(frames, newFrame(name, false, "opaque"), depthUsed)) return result("bound");
           i++;
           continue;
@@ -409,7 +407,6 @@ function newFrame(fn, leadingCombinatorAllowed, kind) {
     sawWord: false,
     leading: false,
     elementInCompound: false,
-    functionalElement: false,
     elementBefore: false,
   };
 }

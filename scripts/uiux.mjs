@@ -1335,7 +1335,7 @@ export const DETECTORS = [
           if (own === "escape") return UNEXAMINABLE_REASONS.selectorEscape;
           if (own === "placeholder") return UNEXAMINABLE_REASONS.selectorPlaceholder;
           if (own === "functional") return UNEXAMINABLE_REASONS.selectorFunctional;
-          if (own === "syntax" || written === "syntax" || written === "hardsyntax") return UNEXAMINABLE_REASONS.selectorSyntax;
+          if (own === "syntax" || written === "syntax") return UNEXAMINABLE_REASONS.selectorSyntax;
           // a branch that is itself decided is still undecided beside a member the grammar does not list
           return listUnknown ? UNEXAMINABLE_REASONS.selectorSyntax : null;
         };
