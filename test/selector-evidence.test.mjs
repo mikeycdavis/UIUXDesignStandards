@@ -366,3 +366,25 @@ test("a comment hides the meaning of a member, not its structure: a defect in th
   await undecided(":focus/**/.a { outline: none; }\n", /comment inside/);
   await undecided(":focus >/**/ .a { outline: none; }\n", /comment inside/);
 });
+
+test("the reason shown is the first branch's own top: per-branch precedence, never another branch's kind", async () => {
+  // one member of each kind; inside one member interpolation outranks comment, then escape, then placeholder
+  const member = { comment: "a/**/b", interpolation: "#{$x}", escape: ".e\\:f", placeholder: ".p%q" };
+  const rank = ["interpolation", "comment", "escape", "placeholder"];
+  const text = { comment: /comment inside/, interpolation: /interpolation in the selector/, escape: /CSS escape/, placeholder: /Sass placeholder/ };
+  for (const x of rank) {
+    for (const y of rank) {
+      if (x === y) continue;
+      // two members: the first one's kind is reported, whichever outranks
+      const two = await audit(`${member[x]}:focus, ${member[y]}:focus { outline: none; }\n`);
+      assert.deepEqual(two.findings, []);
+      assert.equal(two.unexaminable.length, 1, x + "," + y);
+      assert.match(two.unexaminable[0], text[x], `first member ${x}, second ${y}`);
+      // one member holding both: the higher-ranked kind is reported
+      const top = rank.indexOf(x) < rank.indexOf(y) ? x : y;
+      const one = await audit(`${member[x]}${member[y]}:focus { outline: none; }\n`);
+      assert.equal(one.unexaminable.length, 1, x + y);
+      assert.match(one.unexaminable[0], text[top], `one member ${x}+${y}`);
+    }
+  }
+});

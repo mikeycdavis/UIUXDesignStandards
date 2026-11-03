@@ -430,6 +430,7 @@ input falls into exactly one class; none of the classes is a finding, a clean pa
 
 Precedence when several apply: `parserBound`, then `selectorMalformed`, then an unknowable value (comment, interpolation), then escape and placeholder, then
 `selectorFunctional` / `selectorSyntax`, then decided. A malformed member invalidates its whole list, as in a browser.
+The precedence is applied per branch (one member per nesting level); the reason a rule reports is the first undecided branch's own top, not the highest-ranked kind of any branch. Within one member, interpolation outranks a comment, then an escape, then a placeholder.
 
 **Grammar.** A selector list is one or more complex selectors separated by commas; an empty member is invalid except where the
 file's grammar drops it (the table below). A complex selector
