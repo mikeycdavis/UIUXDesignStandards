@@ -1,0 +1,251 @@
+// The block tree of a stylesheet (ST-09): which block owns which text, what each style rule's composed selectors
+// are, and which blocks are nested-property blocks. Selector syntax and composition live in selector-parser.mjs.
+// Parsing is one iterative pass; nothing here recurses, and depth and composed size are bounded.
+
+import { LIMITS, UNKNOWN, OVER_CAP, TOO_DEEP, composeBounded, splitHead, classifySelector } from "./selector-parser.mjs";
+
+/**
+ * ONE small block tree for the static style detectors. Each node carries:
+ *
+ *   selector    its own selector text (an at-rule's prelude for an at-rule)
+ *   atRule      the at-rule name, or null for a style rule. A prelude is not a selector.
+ *   composed    the FULL selectors of a style rule, from its ancestors: `&` resolved, a descendant
+ *               combinator otherwise, comma lists as a cross product. An at-rule contributes nothing;
+ *               its children compose against the nearest style-rule ancestor.
+ *   body        the text the block OWNS - child blocks blanked - so a declaration, and an unknown
+ *               span within it, belongs to exactly one block.
+ */
+export function parseBlocks(text, rawText = text) {
+  const budget = { composedBytes: 0 }; // the stylesheet's composed-selector total, spent in source order
+  const frames = [];
+  const stack = [];
+  let boundary = -1;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "{") {
+      const frame = { selStart: boundary + 1, open: i, close: text.length, children: [], parent: stack[stack.length - 1] ?? null };
+      stack.push(frame);
+      frames.push(frame);
+      boundary = i;
+    } else if (ch === "}") {
+      const frame = stack.pop();
+      if (frame) {
+        frame.close = i;
+        if (frame.parent) frame.parent.children.push([frame.selStart, i + 1]);
+      }
+      boundary = i;
+    } else if (ch === ";") {
+      boundary = i;
+    }
+  }
+  // A block still open at end of input (an unterminated interpolation swallowed its brace) keeps
+  // close = end of input, and is still a block. It is also a child of its parent, so the parent's own
+  // text does not include it (parsing stays linear however many blocks are left open).
+  while (stack.length > 0) {
+    const frame = stack.pop();
+    frame.close = text.length;
+    if (frame.parent) frame.parent.children.push([frame.selStart, text.length]);
+  }
+
+  const nodes = new Map();
+  const out = [];
+  for (const frame of frames) {
+    // frames are in source order, so a parent is always built before its children
+    const selector = text.slice(frame.selStart, frame.open);
+    const trimmed = selector.trim();
+    // At-rule names are ASCII case-insensitive: @MEDIA is @media.
+    let atRule = trimmed.startsWith("@") ? (/^@([A-Za-z-]+)/.exec(trimmed)?.[1] ?? "").toLowerCase() : null;
+    // A name that is only partly interpolated (`@-#{$v}-keyframes`, `@med#{$x}`) is not knowable
+    // either: it is treated as the unknown name, never as the readable prefix.
+    if (atRule !== null && trimmed.slice(1).replace(/^[A-Za-z-]*/, "").startsWith(UNKNOWN)) atRule = "";
+    // the text the block OWNS: its own segments between child blocks, joined by one space
+    const ownParts = [];
+    let pos = frame.open + 1;
+    for (const [from, to] of frame.children) {
+      const start = Math.max(from, pos);
+      if (start > pos) ownParts.push(text.slice(pos, start));
+      pos = Math.max(pos, Math.min(to, frame.close));
+    }
+    if (pos < frame.close) ownParts.push(text.slice(pos, frame.close));
+    const parent = frame.parent ? nodes.get(frame.parent) : null;
+    const depth = (parent ? parent.depth : 0) + 1;
+    // a rule nested deeper than the limit is refused before anything is composed
+    const compose = (head, parents, reset) => (depth > LIMITS.depth ? [OVER_CAP] : composeBounded(head, parents, reset, budget));
+    // The inherited CONTEXT is what a child composes against: `parents` are the selectors a
+    // `&` names, and `reset` says whether a plain child is still a descendant of them. It is
+    // carried through every non-rule block, so a reset set by @at-root reaches the first style rule
+    // however many group at-rules sit between.
+    const ctx = parent ? parent.ctx : { parents: [""], reset: false, reasons: [null] };
+    // why each composed branch is off the closed list because of how its HEAD is written (an interpolation, a
+    // comment inside it), carried per branch through nesting: reasons[k] belongs to composed[k]
+    let reasons;
+    // Selector semantics of an at-rule:
+    //   group at-rules       inherit the context, and own declarations bubble to the enclosing rule
+    //   @at-root             follows Sass's query semantics (see atRootResets): a query that drops
+    //                        rules sets reset for what is inside; one that keeps rules leaves the
+    //                        context untouched and its own declarations belong to the enclosing rule.
+    //                        `@at-root .sel { }` is itself a style rule with that selector.
+    //   control / mixin / include-with-content: the selectors inside depend on code not modelled
+    //                        here, so everything inside is opaque and never examined as a finding.
+    //   anything else (@keyframes, @font-face, ...) has no selector semantics: the context passes
+    //                        through and none of it is focus-relevant.
+    // A colon followed by whitespace (or the end) after a property name makes a prelude a declaration;
+    // `a:hover` and `:focus` are selectors.
+    // A custom property is a declaration whatever follows its colon (`--x:foo {`, `--x:fn({`); an
+    // ordinary property needs whitespace or the end, because `a:hover` is a selector.
+    const declaration =
+      atRule === null ? /^(?:(--[\w-]*)\s*:|([\w\u{E000}-]+)\s*:(?:\s|$))/u.exec(trimmed) : null;
+    const declarationName = declaration ? (declaration[1] ?? declaration[2]) : null;
+    let opaque = (parent?.opaque ?? false) || (atRule !== null && OPAQUE_AT_RULES.has(atRule));
+    let composed;
+    let childCtx;
+    let rootEmitted = false;
+    if (atRule === "at-root") {
+      const prelude = trimmed.replace(/^@at-root/i, "").trim();
+      if (prelude === "" || prelude.startsWith("(")) {
+        const resets = prelude === "" ? true : atRootResets(prelude);
+        if (resets === null) opaque = true; // a query that cannot be read is not guessed at
+        const drops = resets !== false;
+        composed = drops ? [""] : ctx.reset ? [""] : ctx.parents;
+        reasons = drops || ctx.reset ? [null] : ctx.reasons;
+        childCtx = { parents: ctx.parents, reset: ctx.reset || drops, reasons: ctx.reasons };
+      } else {
+        composed = compose(prelude, ctx.parents, true);
+        reasons = branchReasons(composed, prelude, rawText.slice(frame.selStart, frame.open), ctx.parents.length, [null], depth);
+        childCtx = { parents: composed, reset: false, reasons };
+      }
+    } else if (atRule !== null && ROOT_EMITTED_AT_RULES.has(atRule.replace(/^-[a-z]+-/, ""))) {
+      // dart-sass: inside a style rule an at-rule is bubbled to the root and its contents are
+      // wrapped in the enclosing rule - except in @keyframes and @font-face, whose contents are not.
+      rootEmitted = true;
+      composed = [""];
+      reasons = [null];
+      childCtx = { parents: [""], reset: true, reasons: [null] };
+    } else if (atRule !== null) {
+      // The conditional group at-rules keep the enclosing rule around their declarations. Any other at-rule
+      // (@page and the descriptor at-rules, an unknown one) is not decided: its contents are not selector
+      // context the list reads. A name that is itself interpolated is not knowable either.
+      if (atRule === "" || !GROUP_AT_RULES.has(atRule.replace(/^-[a-z]+-/, ""))) opaque = true;
+      composed = ctx.reset ? [""] : ctx.parents;
+      reasons = ctx.reset ? [null] : ctx.reasons;
+      childCtx = ctx;
+    } else if (declaration) {
+      // `name: {` or `name: value {`: a block that belongs to a DECLARATION, not a rule. `--x: { }`
+      // is a custom property's value (data); `outline: { style: none }` is Sass property nesting.
+      composed = ctx.reset ? [""] : ctx.parents;
+      reasons = ctx.reset ? [null] : ctx.reasons;
+      childCtx = ctx;
+    } else {
+      composed = compose(selector, ctx.parents, ctx.reset);
+      reasons = branchReasons(composed, selector, rawText.slice(frame.selStart, frame.open), ctx.parents.length, ctx.reasons, depth);
+      childCtx = { parents: composed, reset: false, reasons };
+    }
+    // work is bounded: a rule nested deeper than the depth limit is not composed at all
+    if (depth > LIMITS.depth) {
+      composed = [TOO_DEEP];
+      reasons = ["bound"];
+      childCtx = { parents: [TOO_DEEP], reset: false, reasons: [null] };
+    }
+    const node = {
+      depth,
+      selector,
+      selectorStart: frame.selStart,
+      atRule,
+      rootEmitted,
+      // dataBlock: a custom property's value; propNest: the property name of a Sass nested property
+      // block. Neither is a rule, and nothing inside either is read as one.
+      dataBlock: declaration !== null && declarationName.startsWith("--"),
+      propNest: declaration !== null && !declarationName.startsWith("--") ? declarationName : null,
+      inside: parent !== null && (parent.inside || parent.dataBlock || parent.propNest !== null),
+      opaque,
+      ctx: childCtx,
+      parent,
+      body: ownParts.join(" "),
+      composed,
+      reasons,
+    };
+    nodes.set(frame, node);
+    out.push(node);
+  }
+  return out;
+}
+
+
+/**
+ * Sass `@at-root` query semantics. Returns true when the query excludes style rules (so what is
+ * inside is no longer a descendant of the enclosing rule), false when it keeps them, and null when
+ * the query cannot be read.
+ *
+ *   (without: <names>)  excludes what it lists: resets iff the list contains `rule` or `all`
+ *   (with: <names>)     excludes everything it does not list: resets iff the list contains neither
+ *                       `rule` nor `all`
+ *   no query            defaults to (without: rule): resets
+ * Names such as `media` and `supports` concern at-rules only and never decide it.
+ */
+function atRootResets(prelude) {
+  const m = /^\(\s*(with|without)\s*:\s*([^()]*)\)$/i.exec(prelude);
+  if (!m || m[2].includes(UNKNOWN)) return null;
+  const names = m[2].toLowerCase().split(/[\s,]+/).filter(Boolean);
+  if (names.length === 0) return null;
+  const listsRule = names.includes("rule") || names.includes("all");
+  return m[1].toLowerCase() === "without" ? listsRule : !listsRule;
+}
+
+/** At-rules whose contents Sass does NOT wrap in the enclosing style rule (vendor prefix ignored). */
+const ROOT_EMITTED_AT_RULES = new Set(["keyframes", "font-face"]);
+/** The at-rules whose contents are selector context: a conditional group rule wraps its rules and declarations. */
+const GROUP_AT_RULES = new Set(["media", "supports", "container", "layer", "document", "starting-style"]);
+const OPAQUE_AT_RULES = new Set(["include", "each", "if", "else", "for", "while", "function", "mixin", "content", "return", "scope"]);
+
+/** "interpolation" | "comment" | null for one raw part of a selector head: what makes its text unknowable. */
+function headPartReason(rawPart) {
+  // comments LEADING the part are not inside it (and may mention anything)
+  const inner = rawPart.replace(/^(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*(?:\n|$))*/, "");
+  if (inner.includes("#{") || inner.includes("@{")) return "interpolation";
+  // a comment INSIDE the part would be replaced by padding that reads as a combinator;
+  // quoted attribute values are data
+  const unquoted = inner.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, "");
+  return unquoted.includes("/*") || unquoted.includes("//") ? "comment" : null;
+}
+
+/**
+ * The head-written reason of every composed branch: "bound", "malformed", "interpolation", "comment" or null.
+ * Branch k is part Math.floor(k / parents) crossed with parent k % parents (composeBounded's order), so a part's
+ * reason is replicated across its parent compositions and a parent's across its parts.
+ *
+ * A structurally invalid part (an empty list member, a misplaced `&`, a trailing combinator) is "malformed"; the
+ * browser discards a selector list that holds one, so it makes every branch of the rule undecided.
+ */
+function branchReasons(composed, resolvedHead, rawHead, parentCount, parentReasons, depth) {
+  if (composed.length === 1 && (composed[0].includes(OVER_CAP) || composed[0].includes(TOO_DEEP))) return ["bound"];
+  const members = splitHead(resolvedHead);
+  if (resolvedHead.trim().length > 0 && members.length > 1 && members.some(([a, b]) => resolvedHead.slice(a, b).trim() === "")) {
+    return composed.map(() => "malformed");
+  }
+  const ranges = members.filter(([a, b]) => resolvedHead.slice(a, b).trim().length > 0);
+  const partReasons = ranges.map(([a, b]) => {
+    const written = headPartReason(rawHead.slice(a, b));
+    if (written !== null) return written;
+    const shape = classifySelector(resolvedHead.slice(a, b), { head: true, depthUsed: depth });
+    return shape === "malformed" || shape === "bound" ? shape : null;
+  });
+  if (composed.length === ranges.length * parentCount) {
+    return composed.map((_, k) => partReasons[Math.floor(k / parentCount)] ?? parentReasons[k % parentCount] ?? null);
+  }
+  const any = partReasons.find((r) => r !== null) ?? parentReasons.find((r) => r !== null) ?? null;
+  return composed.map(() => any);
+}
+
+/**
+ * The blocks a nested property block makes undecided: the rule that owns a relevant one (`outline: { style: none }`
+ * spells declarations indirectly) AND every block nested under that rule, since the cascade between them is
+ * not decided either. `relevant(name)` says whether a property name can decide the focus indicator.
+ */
+export function propNestOwned(nodes, relevant) {
+  const owners = new Set();
+  for (const n of nodes) if (n.propNest !== null && n.parent && relevant(n.propNest)) owners.add(n.parent);
+  const owned = new Set(owners);
+  // nodes are in source order, so a parent is decided before its children
+  for (const n of nodes) if (n.parent && owned.has(n.parent)) owned.add(n);
+  return owned;
+}
