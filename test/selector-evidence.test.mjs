@@ -162,6 +162,35 @@ test("a list that is invalid at run time suppresses its siblings, with the funct
   }
 });
 
+test("a browser-rejected member undecides its list even when another form names its own member", async () => {
+  // the member is functional (or an escape) AND holds an undeclared namespace, a pseudo-element before a combinator, or a bare :lang(*)
+  for (const file of ["f.css", "f.scss", "f.less"]) {
+    for (const bad of ["ns|a :is(.a)", ".x\\+y ns|a", "::before :is(.a)", ":lang(*) :is(.a)"]) {
+      const r = await audit(`:focus, ${bad} { outline: none; }\n`, file);
+      assert.deepEqual(r.findings, [], bad + file);
+      assert.equal(r.unexaminable.length >= 1, true, bad + file);
+    }
+  }
+  // a valid functional member alone does not: the decided sibling still decides
+  assert.equal((await audit(":focus, :is(.a) :lang(en) { outline: none; }\n")).findings.length, 1);
+});
+
+test("a defect that only the composed selector shows belongs to every rule nested under it, even one with its own comment", async () => {
+  for (const file of ["f.scss", "f.css", "f.less"]) {
+    await undecided(":nth-child(2n+1) { &-x { :focus/**/a { outline: none; } } }\n", REASONS.malformed, file);
+  }
+});
+
+test("a parent reference spliced mid-compound is not composed as text: CSS and Less read it as unmodelled, the decided sibling still decides", async () => {
+  for (const file of ["f.css", "f.less"]) {
+    const r = await audit(".p { :focus&, :focus { outline: none; } }\n", file);
+    assert.equal(r.findings.length, 1, file);
+    assert.match(r.unexaminable[0], REASONS.syntax, file);
+    await undecided(".p { :focus& { :focus { outline: none; } } }\n", REASONS.syntax, file); // what is nested under it is not composed against glued text
+  }
+  await undecided(".p { :focus&, :focus { outline: none; } }\n", REASONS.malformed, "f.scss");
+});
+
 test("a malformed selector never takes its reason from the declarations (outline evidence is read last)", async () => {
   for (const file of ["f.css", "f.scss", "f.less"]) {
     await undecided(":focus >> a { outline: var(--x); }\n", REASONS.malformed, file);
