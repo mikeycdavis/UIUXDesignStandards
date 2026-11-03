@@ -448,7 +448,13 @@ test("Reviewer M2: an escaped pseudo name is never decoded and may name nothing 
 test("Reviewer lows: a lone `-`, the :lang() grammar, a nesting selector after a pseudo-element, a CSS placeholder behind an escape, old vendor aliases", async () => {
   for (const member of ["-", "-1", ":lang(1)", ":lang(-)", ":lang(en fr)"]) await undecided(`:focus, ${member} { outline: none; }\n`, REASONS.malformed, "f.css");
   // valid :lang() ranges: an identifier (non-ASCII, leading hyphen), or a quoted string; an unquoted wildcard is invalid at run time
-  for (const range of [":lang(é)", ":lang(-x)", ':lang("en")', ':lang("*-Latn")', ":lang(en, de-CH)"]) assert.equal((await audit(`:focus, ${range} { outline: none; }\n`)).findings.length, 1, range);
+  for (const range of [":lang(é)", ":lang(-x)", ":lang(en, de-CH)"]) assert.equal((await audit(`:focus, ${range} { outline: none; }\n`)).findings.length, 1, range);
+  // a quoted range: Chromium 153 discards the list, Firefox and WebKit keep it, so it is valid grammar but undecided (never malformed)
+  for (const range of [':lang("en")', ':lang("*-Latn")']) await undecided(`:focus, ${range} { outline: none; }\n`, REASONS.syntax);
+  // `@at-root` is Sass: native CSS discards the block, so a .css rule under one is not read, a .scss one still is
+  await undecided("@at-root { .a:focus { outline: none; } }\n", REASONS.syntax, "f.css");
+  await undecided(".b { @at-root .a:focus { outline: none; } }\n", REASONS.syntax, "f.css");
+  assert.equal((await audit(".b { @at-root .a:focus { outline: none; } }\n", "f.scss")).findings.length, 1);
   await undecided(":focus, :lang(*-Latn) { outline: none; }\n", REASONS.syntax);
   await undecided(":focus, :lang(*) { outline: none; }\n", REASONS.syntax);
   await undecided(":focus, ::after& { outline: none; }\n", REASONS.syntax, "f.css");

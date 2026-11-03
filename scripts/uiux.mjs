@@ -1323,7 +1323,9 @@ export const DETECTORS = [
         // (unlisted syntax - a pseudo-element out of place, a namespace, a non-ASCII name - is discarded by a browser too)
         // (native CSS has no interpolation, placeholder or comment-as-padding: a stylesheet that holds one is discarded whole by a browser)
         const cssOnly = (a, k) => mode === "css" && (node.reasons[k] === "comment" || node.reasons[k] === "interpolation" || a.kind === "interpolation" || a.kind === "placeholder");
-        const listUnknown = analysis.some((a, k) => a.unknownName || cssOnly(a, k) || node.reasons[k] === "hardsyntax" || (a.hard && (!node.reasons[k] || node.reasons[k] === "syntax")));
+        // (`@at-root` is Sass: native CSS discards the whole block, so a rule under one is not read there)
+        const underAtRoot = mode === "css" && (node.atRule === "at-root" || (function () { for (let p = node.parent; p; p = p.parent) if (p.atRule === "at-root") return true; return false; })());
+        const listUnknown = underAtRoot || analysis.some((a, k) => a.unknownName || cssOnly(a, k) || node.reasons[k] === "hardsyntax" || (a.hard && (!node.reasons[k] || node.reasons[k] === "syntax")));
         // the precedence: parserBound, selectorMalformed, then a value that is unknowable (comment, interpolation), then
         // a form that is valid but not decided
         const listBound = analysis.some((a, k) => node.reasons[k] === "bound" || a.kind === "bound");

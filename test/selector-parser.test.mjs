@@ -119,7 +119,7 @@ test("mutation kills: argument grammars", () => {
   for (const s of [":not(,)", ":not(.a,)", ":has(,)", ":dir()", ":dir(1)", ":dir(a b)"]) assert.equal(classifySelector(s), "malformed", s);
   assert.equal(analyzeSelector(":lang(*)").unknownName, true);
   assert.equal(analyzeSelector(":lang(*-en)").unknownName, true); // an unquoted wildcard is not an identifier
-  assert.equal(analyzeSelector(':lang("*-en")', { raw: true }).unknownName, false);
+  assert.equal(analyzeSelector(':lang("*-en")', { raw: true }).unknownName, true); // engines disagree on a quoted range
   for (const t of [":lang(\u00e9)", ":lang(-x)", ':lang("en")']) assert.notEqual(analyzeSelector(t, { raw: true }).kind, "malformed", t);
   for (const t of [":lang(1)", ":lang(-)", ":lang(-1)", ":lang(en fr)"]) assert.equal(analyzeSelector(t, { raw: true }).kind, "malformed", t);
   assert.equal(analyzeSelector(":not(::before)").unknownName, true);

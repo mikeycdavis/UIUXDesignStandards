@@ -364,7 +364,7 @@ uncertainty about ONE member leaves the whole list undecided and no branch of it
 off-list members (for example `:is(.a)`) do not make the list uncertain: the decided branches decide and the off-list branch is
 recorded. A member is valid only when it is positively recognised: a listed pseudo-class or pseudo-element; or a functional
 pseudo-class whose argument fits its grammar: `:nth-*()` an `An+B` expression (optionally `of <selector list>`, whose members must themselves be valid), `:dir()`
-one identifier, `:lang()` a comma list of identifiers (non-ASCII and a leading hyphen are valid) or quoted strings (`"*-Latn"`), and `:is() :where() :not() :has()
+one identifier, `:lang()` a comma list of identifiers (non-ASCII and a leading hyphen are valid) or quoted strings (`"*-Latn"`; engines disagree on a quoted range, Chromium 153 discards the list, so it is valid but leaves the list undecided), and `:is() :where() :not() :has()
 :host() :host-context()` a comma list of selectors in the recognised syntax with no empty member
 (`:has()` members may start with a combinator). Any other argument, an empty argument, or a
 pseudo-class or pseudo-element outside the lists, leaves the list undecided.
@@ -662,3 +662,5 @@ Three versions travel independently and mean different things:
 
 A consumer pinning this repository should pin a commit sha rather than a tag. Tags are mutable; the
 sha is the guarantee.
+
+**`@at-root` in native CSS.** `@at-root` is Sass. A `.css` file that holds one is discarded by every browser, so a rule under one (or an `@at-root <selector>` rule) is reported `selectorSyntax`, never a finding. In `.scss`/`.sass` it is read as before.

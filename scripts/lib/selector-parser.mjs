@@ -254,6 +254,7 @@ function analyzeCore(text, options = {}) {
       if (frames.length === 1) return result("malformed"); // an unbalanced close
       if (frame.pending) return result("malformed"); // `:not(.a >)`
       const blankedLang = frame.kind === "lang" && options.raw !== true && (frame.spaces ?? 0) >= 2;
+      if (blankedLang) invalidates(); // a blanked quoted range: undecided, as for the raw string
       if (frame.memberStart && !forgiving(frame) && !blankedLang) return result("malformed"); // `:not()`, `:not(,)`, `:lang(en,)`; `:is(,)` is forgiving
       if (frame.kind === "dir" && !frame.sawWord) return result("malformed");
       const decided = frame.kind === "list" && frame.fn === "not" && frame.members === 1 && frame.simple.length === 1 && frame.simple[0] === ":focus-visible";
@@ -288,6 +289,7 @@ function analyzeCore(text, options = {}) {
       if (c === '"' || c === "'") {
         const end = skipString(text, i);
         if (end < 0) return result("malformed");
+        invalidates(); // engines disagree on a quoted range (Chromium discards the list): valid grammar, list undecided
         i = end;
       } else if (c === "*") {
         invalidates();
