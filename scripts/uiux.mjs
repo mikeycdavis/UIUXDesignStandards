@@ -46,6 +46,8 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { parseBlocks as readBlockTree, propNestOwned } from "./lib/rule-tree.mjs";
+import { analyzeSelector } from "./lib/selector-parser.mjs";
 import { resolveVersionIdentity } from "./version-identity.mjs";
 import { loadCatalog, assertBindings, coverage, CatalogError } from "./catalog.mjs";
 import { evaluate, envelope } from "./compliance.mjs";
@@ -797,9 +799,10 @@ const DECIDED_PSEUDO_ELEMENTS = new Set(["before", "after", "first-line", "first
 const UNEXAMINABLE_REASONS = {
   selectorInterpolation: "an interpolation in the selector may make it a focus rule",
   selectorPlaceholder: "a Sass placeholder selector emits nothing unless it is extended, and an @extend may be in another file",
-  selectorBound: "the rule is nested deeper, or its composed selector list is longer, than the decided bound (32 levels, 256 selectors)",
+  parserBound: "the selector or its expansion exceeds the parser's size, depth or branch bound, so it is not read",
+  selectorMalformed: "the selector is malformed under the frozen grammar, so no finding can be established",
   selectorComment: "a comment inside the selector may split or join its compounds",
-  selectorSyntax: "a selector the closed list does not positively recognise (malformed or unlisted syntax)",
+  selectorSyntax: "a selector the closed list does not positively recognise (unlisted syntax)",
   selectorEscape: "a CSS escape in the selector may spell a focus pseudo-class",
   selectorFunctional: "a functional or unlisted pseudo-class selector is outside the decided list of selector forms",
   selectorOpaque: "it sits inside an @include / control directive / mixin whose selector semantics are not modelled",
@@ -1661,7 +1664,7 @@ export const DETECTORS = [
       // closed list of decided forms above; whatever is off the list is recorded, never decided.
       // Sass interpolation is read only in .scss; in CSS and Less it is not valid, and every span is unknown
       const resolved = resolveInterpolation(text, file.views.sourceOf, file.text, file.ext === ".scss");
-      const nodes = parseBlocks(resolved, file.text);
+      const nodes = readBlockTree(resolved, file.text);
       // A control directive or @include inside a rule may change its declarations, and parseBlocks has
       // blanked it from the rule's own body: every rule that encloses one is not decided as a whole.
       const enclosesOpaque = new Set();
@@ -1672,10 +1675,8 @@ export const DETECTORS = [
       }
       // A nested property block (`outline: { style: none }`) may restore or remove the indicator the
       // rule's own flat declarations show: the owning rule is then not decided either.
-      const ownsPropNest = new Set();
-      for (const n of nodes) {
-        if (n.propNest !== null && n.parent && (FOCUS_RELEVANT_PROPERTY.test(n.propNest) || n.propNest.includes(UNKNOWN))) ownsPropNest.add(n.parent);
-      }
+      // (the owner AND every rule nested under it)
+      const ownsPropNest = propNestOwned(nodes, (name) => FOCUS_RELEVANT_PROPERTY.test(name) || name.includes(UNKNOWN));
       for (const node of nodes) {
         if (node.rootEmitted || node.inside || node.dataBlock) continue;
         // the line anchor (ST-05): the first non-whitespace character of the rule head
@@ -1718,16 +1719,27 @@ export const DETECTORS = [
         // a decided branch still decides beside an off-list one.
         // (a malformed member invalidates the WHOLE list: the browser discards the rule)
         // (a branch whose head holds an interpolation or comment is padding-damaged and already off the list on its own)
-        const listInvalid = node.composed.some((selector) => hasUnknownPseudoName(selector)) || node.composed.some(
-          (selector, k) =>
-            node.reasons[k] === "syntax" || (!node.reasons[k] && offListSelector(selector) === UNEXAMINABLE_REASONS.selectorSyntax),
-        );
+        const analysis = node.composed.map((selector) => analyzeSelector(selector, { depthUsed: node.depth }));
+        // a branch whose head holds an interpolation or comment is padding-damaged and judged on its own
+        const listMalformed = analysis.some((a, k) => (node.reasons[k] ?? a.kind) === "malformed");
+        // (unlisted syntax - a pseudo-element out of place, a namespace, a non-ASCII name - is discarded by a browser too)
+        const listUnknown = analysis.some((a, k) => a.unknownName || (a.kind === "syntax" && !node.reasons[k]));
+        // the precedence: parserBound, selectorMalformed, then a value that is unknowable (comment, interpolation), then
+        // a form that is valid but not decided
         const reasonOf = (b, k) => {
-          if (node.reasons[k] === "comment") return UNEXAMINABLE_REASONS.selectorComment;
-          if (node.reasons[k] === "interpolation") return UNEXAMINABLE_REASONS.selectorInterpolation;
-          if (node.reasons[k] === "syntax") return UNEXAMINABLE_REASONS.selectorSyntax;
-          // a branch keeps its own reason; one that is itself decided is still undecided beside an invalid member
-          return offListSelector(b) ?? (listInvalid ? UNEXAMINABLE_REASONS.selectorSyntax : null);
+          const written = node.reasons[k]; // what the head itself says: bound, comment, interpolation, malformed
+          const own = written === "bound" ? "bound" : analysis[k].kind;
+          if (own === "bound") return UNEXAMINABLE_REASONS.parserBound;
+          // an invalid member makes the browser discard the WHOLE list, so every branch is undecided
+          if (written === "malformed" || listMalformed) return UNEXAMINABLE_REASONS.selectorMalformed;
+          if (written === "comment") return UNEXAMINABLE_REASONS.selectorComment;
+          if (written === "interpolation" || own === "interpolation") return UNEXAMINABLE_REASONS.selectorInterpolation;
+          if (own === "escape") return UNEXAMINABLE_REASONS.selectorEscape;
+          if (own === "placeholder") return UNEXAMINABLE_REASONS.selectorPlaceholder;
+          if (own === "functional") return UNEXAMINABLE_REASONS.selectorFunctional;
+          if (own === "syntax") return UNEXAMINABLE_REASONS.selectorSyntax;
+          // a branch that is itself decided is still undecided beside a member the grammar does not list
+          return listUnknown ? UNEXAMINABLE_REASONS.selectorSyntax : null;
         };
         const focusBranches = node.composed
           .map((selector, k) => ({ selector, reason: reasonOf(selector, k) }))

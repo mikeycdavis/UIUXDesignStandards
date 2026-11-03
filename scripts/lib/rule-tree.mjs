@@ -76,6 +76,8 @@ export function parseBlocks(text, rawText = text) {
     // carried through every non-rule block, so a reset set by @at-root reaches the first style rule
     // however many group at-rules sit between.
     const ctx = parent ? parent.ctx : { parents: [""], reset: false, reasons: [null] };
+    // whether a head has a parent selector (`&` and a leading combinator need one): not at the stylesheet root
+    const hasParent = ctx.parents.some((p) => p !== "");
     // why each composed branch is off the closed list because of how its HEAD is written (an interpolation, a
     // comment inside it), carried per branch through nesting: reasons[k] belongs to composed[k]
     let reasons;
@@ -110,8 +112,10 @@ export function parseBlocks(text, rawText = text) {
         reasons = drops || ctx.reset ? [null] : ctx.reasons;
         childCtx = { parents: ctx.parents, reset: ctx.reset || drops, reasons: ctx.reasons };
       } else {
-        composed = compose(prelude, ctx.parents, true);
-        reasons = branchReasons(composed, prelude, rawText.slice(frame.selStart, frame.open), ctx.parents.length, [null], depth);
+        // the head with `@at-root` blanked keeps the offsets of the raw text, so each part lines up with its source
+        const head = selector.replace(/@at-root/i, "        ");
+        composed = compose(head, ctx.parents, true);
+        reasons = branchReasons(composed, head, rawText.slice(frame.selStart, frame.open).replace(/@at-root/i, "        "), ctx.parents.length, [null], depth, hasParent);
         childCtx = { parents: composed, reset: false, reasons };
       }
     } else if (atRule !== null && ROOT_EMITTED_AT_RULES.has(atRule.replace(/^-[a-z]+-/, ""))) {
@@ -137,7 +141,7 @@ export function parseBlocks(text, rawText = text) {
       childCtx = ctx;
     } else {
       composed = compose(selector, ctx.parents, ctx.reset);
-      reasons = branchReasons(composed, selector, rawText.slice(frame.selStart, frame.open), ctx.parents.length, ctx.reasons, depth);
+      reasons = branchReasons(composed, selector, rawText.slice(frame.selStart, frame.open), ctx.parents.length, ctx.reasons, depth, hasParent);
       childCtx = { parents: composed, reset: false, reasons };
     }
     // work is bounded: a rule nested deeper than the depth limit is not composed at all
@@ -198,9 +202,11 @@ const GROUP_AT_RULES = new Set(["media", "supports", "container", "layer", "docu
 const OPAQUE_AT_RULES = new Set(["include", "each", "if", "else", "for", "while", "function", "mixin", "content", "return", "scope"]);
 
 /** "interpolation" | "comment" | null for one raw part of a selector head: what makes its text unknowable. */
+/** A raw head part without the comments LEADING it: they are not inside it (and may mention anything). */
+const withoutLeadingComments = (rawPart) => rawPart.replace(/^(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*(?:\n|$))*/, "");
+
 function headPartReason(rawPart) {
-  // comments LEADING the part are not inside it (and may mention anything)
-  const inner = rawPart.replace(/^(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*(?:\n|$))*/, "");
+  const inner = withoutLeadingComments(rawPart);
   if (inner.includes("#{") || inner.includes("@{")) return "interpolation";
   // a comment INSIDE the part would be replaced by padding that reads as a combinator;
   // quoted attribute values are data
@@ -216,7 +222,7 @@ function headPartReason(rawPart) {
  * A structurally invalid part (an empty list member, a misplaced `&`, a trailing combinator) is "malformed"; the
  * browser discards a selector list that holds one, so it makes every branch of the rule undecided.
  */
-function branchReasons(composed, resolvedHead, rawHead, parentCount, parentReasons, depth) {
+function branchReasons(composed, resolvedHead, rawHead, parentCount, parentReasons, depth, hasParent) {
   if (composed.length === 1 && (composed[0].includes(OVER_CAP) || composed[0].includes(TOO_DEEP))) return ["bound"];
   const members = splitHead(resolvedHead);
   if (resolvedHead.trim().length > 0 && members.length > 1 && members.some(([a, b]) => resolvedHead.slice(a, b).trim() === "")) {
@@ -226,11 +232,17 @@ function branchReasons(composed, resolvedHead, rawHead, parentCount, parentReaso
   const partReasons = ranges.map(([a, b]) => {
     const written = headPartReason(rawHead.slice(a, b));
     if (written !== null) return written;
-    const shape = classifySelector(resolvedHead.slice(a, b), { head: true, depthUsed: depth });
+    // the RAW part: a quoted attribute value is still a quoted value there (the structure view blanks it)
+    const shape = classifySelector(withoutLeadingComments(rawHead.slice(a, b)), { head: true, hasParent, raw: true, depthUsed: depth });
     return shape === "malformed" || shape === "bound" ? shape : null;
   });
   if (composed.length === ranges.length * parentCount) {
-    return composed.map((_, k) => partReasons[Math.floor(k / parentCount)] ?? parentReasons[k % parentCount] ?? null);
+    return composed.map((_, k) => {
+      // an invalid or oversized ancestor makes everything under it undecided, whatever else this head says
+      const inherited = parentReasons[k % parentCount] ?? null;
+      if (inherited === "malformed" || inherited === "bound") return inherited;
+      return partReasons[Math.floor(k / parentCount)] ?? inherited;
+    });
   }
   const any = partReasons.find((r) => r !== null) ?? parentReasons.find((r) => r !== null) ?? null;
   return composed.map(() => any);

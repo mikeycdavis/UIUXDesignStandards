@@ -85,6 +85,10 @@ const isNonAscii = (c) => c > "\u007f";
  *
  * options.head      true for a part of an un-composed rule head: `&` is allowed at the start of a compound and a
  *                   leading combinator is allowed (a nested rule).
+ * options.hasParent false for a head with no parent selector (the stylesheet root, or after @at-root): `&` and a leading
+ *                   combinator are then invalid.
+ * options.raw       true for source text, where a quoted value is still a quoted value; false for text from the structure
+ *                   view, where it is blanked to two or more spaces.
  * options.depthUsed blocks already open around this selector; functional-argument nesting adds to it.
  */
 export function classifySelector(text, options = {}) {
@@ -93,23 +97,27 @@ export function classifySelector(text, options = {}) {
 
 /**
  * classifySelector plus `unknownName`: true when the selector names a pseudo-class, pseudo-element or function the
- * grammar does not list. The browser discards a list holding an unknown name, so one such member leaves its whole
+ * grammar does not list, or has an unknowable function argument. The browser discards a list holding an unknown name, so one such member leaves its whole
  * list undecided (the caller's job), without that member being malformed.
  */
 export function analyzeSelector(text, options = {}) {
   const head = options.head === true;
+  const hasParent = options.hasParent !== false; // a head with no parent selector: `&` and a leading combinator are invalid
   const depthUsed = options.depthUsed ?? 0;
   const state = { functional: false, syntax: false, misplaced: false, unknownName: false };
   const result = (kind) => ({ kind, unknownName: state.unknownName });
   if (text.includes(OVER_CAP) || text.includes(TOO_DEEP) || byteLength(text) > LIMITS.headBytes) return result("bound");
-  if (text.includes(UNKNOWN)) return result("interpolation");
+  if (text.includes(UNKNOWN)) {
+    state.unknownName = unknownInsideParens(text); // an unknowable function argument may be invalid
+    return result("interpolation");
+  }
   if (text.includes("\\")) return result("escape");
   if (hasPlaceholder(text)) return result("placeholder");
   if (text.trim() === "") return result("malformed");
 
   const n = text.length;
   // Each frame is one list being read: the top level, or the argument of a functional pseudo-class.
-  const frames = [newFrame(null, head, "list")];
+  const frames = [newFrame(null, head && hasParent, "list")];
   let i = 0;
   let space = false; // whitespace seen since the last token
 
@@ -143,6 +151,7 @@ export function analyzeSelector(text, options = {}) {
     if (c === ">" || c === "+" || c === "~") {
       if (frame.pending) return result("malformed"); // two combinators in a row
       if (frame.memberStart && !frame.leadingCombinatorAllowed) return result("malformed"); // a leading combinator
+      if (frame.memberStart) frame.leading = true; // a leading combinator may not be combined with `&`
       if (frame.kind === "lang" || frame.kind === "dir") return result("malformed");
       frame.pending = true;
       frame.compound = false;
@@ -156,6 +165,8 @@ export function analyzeSelector(text, options = {}) {
       if (frames.length === 1 || frame.kind === "dir") return result("malformed"); // a head part or branch is one member
       frame.memberStart = true;
       frame.compound = false;
+      frame.sawWord = false;
+      frame.leading = false;
       frame.simple = [];
       frame.members++;
       space = false;
@@ -191,7 +202,8 @@ export function analyzeSelector(text, options = {}) {
     if (frame.kind === "lang") {
       const start = i;
       while (i < n && (isIdentChar(text[i]) || text[i] === "*")) i++;
-      if (i === start || !(isAlpha(text[start]) || text[start] === "*")) return result("malformed");
+      if (frame.sawWord || i === start || !(isAlpha(text[start]) || text[start] === "*")) return result("malformed"); // one range per member
+      frame.sawWord = true;
       frame.compound = true;
       continue;
     }
@@ -240,7 +252,7 @@ export function analyzeSelector(text, options = {}) {
     }
     if (c === "&") {
       // the parent selector: only in a head, and only at the start of a compound; `&-suffix` joins an identifier
-      if (!head || frame.compound) return result("malformed");
+      if (!head || !hasParent || frame.compound || frame.leading) return result("malformed");
       frame.compound = true;
       frame.simple.push("&");
       i++;
@@ -248,7 +260,7 @@ export function analyzeSelector(text, options = {}) {
       continue;
     }
     if (c === "[") {
-      const end = readAttribute(text, i);
+      const end = readAttribute(text, i, options.raw !== true);
       if (end < 0) return result("malformed");
       if (afterElement) state.misplaced = true;
       frame.compound = true;
@@ -317,6 +329,17 @@ export function analyzeSelector(text, options = {}) {
   return result(null);
 }
 
+function unknownInsideParens(text) {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(") depth++;
+    else if (c === ")") depth = Math.max(0, depth - 1);
+    else if (c === UNKNOWN && depth > 0) return true;
+  }
+  return false;
+}
+
 function newFrame(fn, leadingCombinatorAllowed, kind) {
   return {
     fn,
@@ -328,6 +351,7 @@ function newFrame(fn, leadingCombinatorAllowed, kind) {
     members: 1,
     simple: [],
     sawWord: false,
+    leading: false,
     elementInCompound: false,
     elementBefore: false,
   };
@@ -387,7 +411,7 @@ function readIdent(text, from) {
 }
 
 /** The index after an `[attribute]` selector starting at text[from] === "[", or -1 when it is incomplete. */
-function readAttribute(text, from) {
+function readAttribute(text, from, allowBlanked) {
   const n = text.length;
   let i = from + 1;
   const skip = () => {
@@ -404,7 +428,7 @@ function readAttribute(text, from) {
   i++;
   const before = i;
   skip();
-  const blank = i - before >= 2; // the structure view blanks a quoted value to two or more spaces
+  const blank = allowBlanked && i - before >= 2; // the structure view blanks a quoted value to two or more spaces
   if (text[i] === '"' || text[i] === "'") {
     const end = skipString(text, i);
     if (end < 0) return -1;

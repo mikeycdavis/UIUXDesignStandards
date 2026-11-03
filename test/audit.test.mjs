@@ -1377,12 +1377,12 @@ test("closed list: a generated box-shadow or text-decoration is a finding unless
 test("closed list: perf guards - work is bounded on small hostile inputs (selector cross product, unclosed blocks, deep nesting)", async () => {
   const cases = [
     // 8 nested rules of 8-selector lists: the full cross product is 16M selectors
-    ["cross product", Array.from({ length: 8 }, () => ".a1,.a2,.a3,.a4,.a5,.a6,.a7,.a8 {").join("") + ":focus{outline:none;}" + "}".repeat(8), /decided bound/],
+    ["cross product", Array.from({ length: 8 }, () => ".a1,.a2,.a3,.a4,.a5,.a6,.a7,.a8 {").join("") + ":focus{outline:none;}" + "}".repeat(8), /size, depth or branch bound/],
     // 60,000 unclosed blocks (120 KB, under the read cap), and 20,000 closed ones
     ["unclosed blocks", "a{".repeat(60000), null],
     ["deep closed nesting", "a{".repeat(20000) + "}".repeat(20000), null],
     // nesting past the bound is not composed
-    ["deep nesting", "a{".repeat(40) + ":focus{outline:none;}" + "}".repeat(40), /decided bound/],
+    ["deep nesting", "a{".repeat(40) + ":focus{outline:none;}" + "}".repeat(40), /size, depth or branch bound/],
   ];
   for (const [name, css, reason] of cases) {
     const dir = await mkdtemp(path.join(tmpdir(), "uiux-perf-"));
