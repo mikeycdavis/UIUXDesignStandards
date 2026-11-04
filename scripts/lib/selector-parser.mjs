@@ -56,23 +56,104 @@ export function byteLength(text, cap = LIMITS.headBytes) {
 // The closed grammar G (docs/integration-contract.md section 4.1, Rule L). P is the whole no-argument pseudo-class table;
 // `not` is NOT in it: `:not(` is read only through the `not` production below. Any other pseudo name is valid but unsupported.
 const P = new Set(["focus", "focus-visible", "focus-within", "hover", "active"]);
-const IDENT = /^[A-Za-z_][A-Za-z0-9_-]*$/;
-const ATTR_QUOTED = /^[A-Za-z_][A-Za-z0-9_-]*=(?:"[^"'\\\]\n]*"|'[^"'\\\]\n]*')$/;
-const ATTR_BLANKED = /^[A-Za-z_][A-Za-z0-9_-]*=\s{2,}$/; // the structure view blanks a quoted value (quotes included) to 2+ spaces
-const ATTR_BARE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
-const ATTR_EMPTY_RAW = /^\s*[A-Za-z_][A-Za-z0-9_-]*\s*[~|^$*]?=\s*$/; // `[a=]` in source text
-const ATTR_EMPTY_VIEW = /^\s*[A-Za-z_][A-Za-z0-9_-]*\s*[~|^$*]?=\s?$/; // `[a=]` in the structure view, where a quoted value is 2+ spaces
 const FORGIVING_OPEN = /:(is|where)\(/i;
 
-const isSpace = (c) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
-const isAlpha = (c) => (c >= "A" && c <= "Z") || (c >= "a" && c <= "z");
-const isDigit = (c) => c >= "0" && c <= "9";
+// ------------------------------------------------------------------------------------------ positive predicates
+// Every character decision at the grammar boundary is one of these. None uses a host-language whitespace or case
+// helper (`trim`, `\s`, `\p{...}`, `toLowerCase`): those are Unicode-aware and would admit U+00A0, U+2003, U+2028, U+FEFF and
+// the like where the frozen grammar admits only ASCII. A character not named by a predicate is outside G.
+
+/** Grammar whitespace: exactly U+0020, U+0009, U+000A, U+000D, U+000C. */
+export const isGrammarSpace = (c) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
+const isSpace = isGrammarSpace;
+export const isAlpha = (c) => c !== undefined && c.length === 1 && ((c >= "A" && c <= "Z") || (c >= "a" && c <= "z"));
+const isDigit = (c) => c !== undefined && c.length === 1 && c >= "0" && c <= "9";
 const isHex = (c) => c !== undefined && (isDigit(c) || (c >= "a" && c <= "f") || (c >= "A" && c <= "F"));
+export const isIdentStart = (c) => isAlpha(c) || c === "_";
 const isIdentChar = (c) => isAlpha(c) || isDigit(c) || c === "_" || c === "-";
+/** An ASCII identifier: (ALPHA | "_") *(ALPHA | DIGIT | "_" | "-"). */
+export function isIdent(text) {
+  if (text.length === 0 || !isIdentStart(text[0])) return false;
+  for (let i = 1; i < text.length; i++) if (!isIdentChar(text[i])) return false;
+  return true;
+}
+/** A character a quoted attribute value may hold: U+0020 to U+007E except `"`, `'`, backslash and `]`. TAB, CR, LF, FF, NUL, DEL and everything non-ASCII are NOT in it. */
+export function isQuotedValueChar(c) {
+  if (c === undefined || c.length !== 1) return false;
+  const code = c.charCodeAt(0);
+  return code >= 0x20 && code <= 0x7e && c !== '"' && c !== "'" && c !== "\\" && c !== "]";
+}
+/** Lower-case ASCII letters only; every other code unit is returned unchanged (no Unicode case mapping). */
+export function asciiLower(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    out += c >= "A" && c <= "Z" ? String.fromCharCode(c.charCodeAt(0) + 32) : c;
+  }
+  return out;
+}
+export function trimGrammarStart(text) {
+  let s = 0;
+  while (s < text.length && isGrammarSpace(text[s])) s++;
+  return s === 0 ? text : text.slice(s);
+}
+export function trimGrammarEnd(text) {
+  let e = text.length;
+  while (e > 0 && isGrammarSpace(text[e - 1])) e--;
+  return e === text.length ? text : text.slice(0, e);
+}
+export const trimGrammar = (text) => trimGrammarEnd(trimGrammarStart(text));
+/** Is every character of `text` grammar whitespace (an empty text is)? */
+export function isAllGrammarSpace(text) {
+  for (let i = 0; i < text.length; i++) if (!isGrammarSpace(text[i])) return false;
+  return true;
+}
+/** The body of `[ident]`: no whitespace anywhere. */
+const isAttrBare = (body) => isIdent(body);
+/** The body of `[ident=quoted]` in source text: no whitespace around `=`, a value of quoted-value characters between matching quotes. */
+function isAttrQuoted(body) {
+  const eq = body.indexOf("=");
+  if (eq < 1 || !isIdent(body.slice(0, eq))) return false;
+  const q = body[eq + 1];
+  if ((q !== '"' && q !== "'") || body.length < eq + 3 || body[body.length - 1] !== q) return false;
+  for (let i = eq + 2; i < body.length - 1; i++) if (!isQuotedValueChar(body[i])) return false;
+  return true;
+}
+/** The same body in the structure view, where a quoted value (quotes included) is blanked to two or more SPACES (U+0020 only). */
+function isAttrBlanked(body) {
+  const eq = body.indexOf("=");
+  if (eq < 1 || !isIdent(body.slice(0, eq)) || body.length - eq - 1 < 2) return false;
+  for (let i = eq + 1; i < body.length; i++) if (body[i] !== " ") return false;
+  return true;
+}
+/** `[a=]`, `[a~=]`: nothing after the operator. Source text allows only grammar whitespace to the end; the structure view at most one space (2+ is a blanked value). */
+function isAttrEmptyValue(body, raw) {
+  let i = 0;
+  while (i < body.length && isGrammarSpace(body[i])) i++;
+  const nameStart = i;
+  while (i < body.length && (i === nameStart ? isIdentStart(body[i]) : isIdentChar(body[i]))) i++;
+  if (i === nameStart) return false;
+  while (i < body.length && isGrammarSpace(body[i])) i++;
+  if (i < body.length && "~|^$*".includes(body[i]) && body[i + 1] === "=") i++;
+  if (body[i] !== "=") return false;
+  const rest = body.slice(i + 1);
+  return raw ? isAllGrammarSpace(rest) : rest === "" || rest === " ";
+}
+
+/**
+ * File-type routing. The selector grammar each scanned extension is read under, and which of them interpret `@at-root`
+ * as Sass does: `.scss` and `.sass`, and no other. Every other file type treats `@at-root` as an ordinary opaque at-rule
+ * (the pinned Less 4.2.0 and native CSS emit it unchanged and every engine discards it), so nothing under it is a finding.
+ * Unknown extensions fall to the strictest mode (css), never to Sass. Both the block tree and the detector ask these two
+ * predicates; nothing else decides it.
+ */
+export const GRAMMAR_MODE = Object.freeze({ ".css": "css", ".scss": "sass", ".sass": "sass", ".less": "less" });
+export const grammarModeOf = (ext) => (Object.hasOwn(GRAMMAR_MODE, ext) ? GRAMMAR_MODE[ext] : "css");
+export const interpretsAtRoot = (mode) => mode === "sass";
 
 /** Trim a selector part, but keep the space an escape owns at the end (`.a\\ ` is a valid class name). */
 export function trimPart(text) {
-  const t = text.trimStart();
+  const t = trimGrammarStart(text);
   let e = t.length;
   while (e > 0 && isSpace(t[e - 1])) e--;
   return e < t.length && t[e - 1] === "\\" ? t.slice(0, e + 1) : t.slice(0, e);
@@ -110,12 +191,19 @@ function closeOf(t, from, close) {
 
 /** One simple selector of G that `:not()` may hold: a type, class, id, attribute or P pseudo-class. No combinator, comma, `&` or function. */
 function isNotArgument(arg, raw) {
-  const a = arg.trim();
-  if (IDENT.test(a) || a === "*") return true;
-  if (/^[.#][A-Za-z_][A-Za-z0-9_-]*$/.test(a)) return true;
-  if (/^:[A-Za-z-]+$/.test(a)) return P.has(a.slice(1).toLowerCase());
-  const m = /^\[(.*)\]$/s.exec(a);
-  return m !== null && (ATTR_BARE.test(m[1]) || ATTR_QUOTED.test(m[1]) || (!raw && ATTR_BLANKED.test(m[1])));
+  const a = trimGrammar(arg);
+  if (isIdent(a) || a === "*") return true;
+  if ((a[0] === "." || a[0] === "#") && isIdent(a.slice(1))) return true;
+  if (a[0] === ":" && a.length > 1) {
+    // a pseudo-class name: ASCII letters and hyphens only, then looked up in P
+    for (let i = 1; i < a.length; i++) if (!isAlpha(a[i]) && a[i] !== "-") return false;
+    return P.has(asciiLower(a.slice(1)));
+  }
+  if (a[0] === "[" && a[a.length - 1] === "]" && a.length >= 2) {
+    const body = a.slice(1, -1);
+    return isAttrBare(body) || isAttrQuoted(body) || (!raw && isAttrBlanked(body));
+  }
+  return false;
 }
 
 /**
@@ -150,7 +238,9 @@ function forgivingRejected(text) {
     const inner = text.slice(open, end);
     for (const [a, b] of splitHead(inner)) {
       const member = inner.slice(a, b);
-      if (!/^\s*[A-Za-z_\-.#:*&%\[\\>+~|\u0080-￿]/.test(member) || forgivingRejected(member)) return true;
+      // (Dart Sass compiler modelling, not the grammar: it only sets compilerRejected and can never produce a finding)
+      const lead = trimGrammarStart(member)[0];
+      if (lead === undefined || !(isAlpha(lead) || "_-.#:*&%[\\>+~|".includes(lead) || lead > "\u007f") || forgivingRejected(member)) return true;
     }
     const next = text.slice(end).search(FORGIVING_OPEN);
     i = next < 0 ? -1 : end + next;
@@ -242,8 +332,9 @@ function read(text, o) {
       const end = closeOf(t, i + 1, "]");
       if (end < 0) { f.malformed = true; break; }
       const body = t.slice(i + 1, end);
-      if (body.trim() === "" || /^\s*[=~^$]/.test(body) || (raw ? ATTR_EMPTY_RAW : ATTR_EMPTY_VIEW).test(body)) f.malformed = true; // `[]`, `[=x]`, `[a=]`
-      else if (!(ATTR_BARE.test(body) || ATTR_QUOTED.test(body) || (!raw && ATTR_BLANKED.test(body)))) f.syntax = true; // an operator, a flag, a bare value, a namespace, a nested `[`
+      const lead = trimGrammarStart(body)[0];
+      if (lead === undefined || lead === "=" || lead === "~" || lead === "^" || lead === "$" || isAttrEmptyValue(body, raw)) f.malformed = true; // `[]`, `[=x]`, `[a=]`
+      else if (!(isAttrBare(body) || isAttrQuoted(body) || (!raw && isAttrBlanked(body)))) f.syntax = true; // an operator, a flag, a bare value, a namespace, a nested `[`, whitespace, a character outside the value class
       i = end + 1;
       continue;
     }
@@ -252,7 +343,7 @@ function read(text, o) {
       const start = i + (pseudoElement ? 2 : 1);
       const end = tail(ident(start));
       if (end === start) { f.malformed = true; i = Math.max(end, i + 1); continue; }
-      const name = t.slice(start, end).toLowerCase();
+      const name = asciiLower(t.slice(start, end));
       i = end;
       let arg = null;
       if (t[i] === "(") {
@@ -263,7 +354,7 @@ function read(text, o) {
       }
       if (pseudoElement) f.syntax = true;
       else if (name === "not" && arg !== null) {
-        if (splitHead(arg).some(([a, b]) => arg.slice(a, b).trim() === "")) f.malformed = true; // `:not()`, `:not(,)`, `:not(.a,)`
+        if (splitHead(arg).some(([a, b]) => isAllGrammarSpace(arg.slice(a, b)))) f.malformed = true; // `:not()`, `:not(,)`, `:not(.a,)`
         else if (!isNotArgument(arg, raw)) f.functional = true;
       } else if (arg !== null || !P.has(name)) f.functional = true;
       continue;
@@ -331,7 +422,7 @@ export function composeBounded(head, parents, reset, budget) {
   if (byteLength(head) > LIMITS.headBytes) return [OVER_CAP];
   const ranges = splitHead(head)
     .map(([a, b]) => [a, b])
-    .filter(([a, b]) => head.slice(a, b).trim().length > 0);
+    .filter(([a, b]) => !isAllGrammarSpace(head.slice(a, b)));
   const parts = ranges.map(([a, b]) => trimPart(head.slice(a, b)));
   const total = satMul(parts.length, parents.length, LIMITS.branches);
   if (total > LIMITS.branches) return [OVER_CAP];

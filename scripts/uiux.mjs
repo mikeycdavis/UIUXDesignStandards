@@ -47,7 +47,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { parseBlocks as readBlockTree, propNestOwned } from "./lib/rule-tree.mjs";
-import { analyzeSelector, LIMITS, OVER_CAP, TOO_DEEP } from "./lib/selector-parser.mjs";
+import { analyzeSelector, LIMITS, OVER_CAP, TOO_DEEP, grammarModeOf } from "./lib/selector-parser.mjs";
 import { resolveVersionIdentity } from "./version-identity.mjs";
 import { loadCatalog, assertBindings, coverage, CatalogError } from "./catalog.mjs";
 import { evaluate, envelope } from "./compliance.mjs";
@@ -361,9 +361,9 @@ const KEY_HANDLER = /(\bon:?key(down|up|press)\b|\bv-on:key|@key(down|up|press)\
 
 const MARKUP_EXTENSIONS = new Set([".html", ".htm", ".vue", ".svelte", ".jsx", ".tsx"]);
 const STYLE_EXTENSIONS = new Set([".css", ".scss", ".less"]);
-// The selector grammar each extension is read under (docs/integration-contract.md section 4.1). `.sass` is the indented syntax:
-// it is not scanned, because the block scanner reads braces, but its parent-selector grammar is the Sass one.
-const GRAMMAR_MODE = { ".css": "css", ".scss": "sass", ".sass": "sass", ".less": "less" };
+// The selector grammar each extension is read under, and which extensions interpret `@at-root`, are decided by
+// grammarModeOf / interpretsAtRoot in lib/selector-parser.mjs (docs/integration-contract.md section 4.1). `.sass` is the indented
+// syntax: it is not scanned (the block scanner reads braces), but its grammar and its `@at-root` are the Sass ones.
 
 /**
  * Resolve SCSS interpolation spans (`#{ ... }`) without changing the text's length or line structure.
@@ -880,7 +880,7 @@ function declaresStyle(declarations) {
 /** Why a nested rule is outside the closed list (inherited declarations, a layer), or null. */
 function nestingReason(node, hasIndicator = false) {
   // `@at-root :focus { }` emits its selector at the root: it is itself the boundary, nothing above is inherited
-  if (node.atRule === "at-root" && /^\s*@at-root\s*[^(\s]/i.test(node.selector)) return null;
+  if (node.atRule === "at-root" && /^[ \t\n\r\f]*@at-root[ \t\n\r\f]*[^( \t\n\r\f]/i.test(node.selector)) return null;
   for (let ancestor = node.parent, k = 0; ancestor && k <= LIMITS.depth; ancestor = ancestor.parent, k++) {
     // an @at-root that drops style rules emits what is inside at the root: nothing above it is inherited
     if (ancestor.atRule === "at-root" && ancestor.ctx.reset) break;
@@ -1262,7 +1262,7 @@ export const DETECTORS = [
       // closed list of decided forms above; whatever is off the list is recorded, never decided.
       // Sass interpolation is read only in .scss; in CSS and Less it is not valid, and every span is unknown
       const resolved = resolveInterpolation(text, file.views.sourceOf, file.text, file.ext === ".scss");
-      const mode = GRAMMAR_MODE[file.ext] ?? "sass";
+      const mode = grammarModeOf(file.ext);
       const nodes = readBlockTree(resolved, file.text, mode);
       // A control directive or @include inside a rule may change its declarations, and parseBlocks has
       // blanked it from the rule's own body: every rule that encloses one is not decided as a whole.
@@ -1304,7 +1304,7 @@ export const DETECTORS = [
       for (const node of nodes) {
         if (node.rootEmitted || node.inside || node.dataBlock) continue;
         // the line anchor (ST-05): the first non-whitespace character of the rule head
-        const where = node.selectorStart + Math.max(0, node.selector.search(/\S/));
+        const where = node.selectorStart + Math.max(0, node.selector.search(/[^ \t\n\r\f]/));
         const note = (reason) => unexaminable.push({ index: where, reason });
         const declarations = declarationsOf(node.body);
         const outline = outlineForm(declarations);
@@ -1347,8 +1347,7 @@ export const DETECTORS = [
         const analysis = node.composed.map((selector) => analyzeSelector(selector, { depthUsed: node.depth, mode }));
         const listMalformed = analysis.some((a, k) => (node.reasons[k] ?? a.kind) === "malformed");
         const listBound = analysis.some((a, k) => node.reasons[k] === "bound" || a.kind === "bound");
-        // (`@at-root` is Sass: native CSS discards the whole block, and the pinned Less emits it unchanged as a native at-rule, so a rule under one is not read there)
-        const underAtRoot = mode !== "sass" && (node.atRule === "at-root" || (function () { for (let p = node.parent; p; p = p.parent) if (p.atRule === "at-root") return true; return false; })());
+        // (`@at-root` outside .scss/.sass is an ordinary opaque at-rule: the block tree marks everything under it opaque, so no rule under it is decided)
         const reasonOf = (k) => {
           const written = node.reasons[k];
           const own = analysis[k].kind;
@@ -1365,7 +1364,7 @@ export const DETECTORS = [
           return null;
         };
         const branchReasons = node.composed.map((_, k) => reasonOf(k));
-        const listReason = branchReasons.find((r) => r !== null) ?? (underAtRoot ? UNEXAMINABLE_REASONS.selectorSyntax : null);
+        const listReason = branchReasons.find((r) => r !== null) ?? null;
         const offList = listReason === null ? [] : [listReason];
         const plainFocus = listReason === null ? node.composed.filter((selector) => mayBeFocusRule(selector) && isFocusSelector(selector)) : [];
         // a selector whose subject is not focused and that has no off-list branch is not a focus rule at all:

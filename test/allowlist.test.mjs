@@ -17,6 +17,7 @@ const REASON = {
   functional: /functional or unlisted pseudo-class/,
   escape: /CSS escape in the selector/,
   compilerRejected: /pinned Sass compiler rejects/,
+  opaque: /sits inside an @include \/ control directive/,
 };
 
 async function audit(source, file) {
@@ -175,7 +176,7 @@ test("the bound is a rule of its own and wins the precedence", async () => {
 
 test("@at-root outside Sass: the pinned Less emits it as a native at-rule that browsers discard, so no rule under it is decided", async () => {
   for (const src of ["@at-root { :focus { outline: none; } }\n", ".p { @at-root { :focus { outline: none; } } }\n", ".p { @at-root .q:focus { outline: none; } }\n"]) {
-    await undecided(":focus", /closed list does not positively recognise/, "f.less", src);
+    await undecided(":focus", REASON.opaque, "f.less", src);
   }
   // Sass reads it as before
   const sass = await audit(".p { @at-root .q:focus { outline: none; } }\n", "f.scss");

@@ -2,7 +2,7 @@
 // are, and which blocks are nested-property blocks. Selector syntax and composition live in selector-parser.mjs.
 // Parsing is one iterative pass; nothing here recurses, and depth and composed size are bounded.
 
-import { LIMITS, UNKNOWN, OVER_CAP, TOO_DEEP, composeBounded, splitHead, classifySelector, analyzeSelector } from "./selector-parser.mjs";
+import { LIMITS, UNKNOWN, OVER_CAP, TOO_DEEP, composeBounded, splitHead, classifySelector, analyzeSelector, trimGrammar, isAllGrammarSpace, asciiLower, interpretsAtRoot } from "./selector-parser.mjs";
 
 /**
  * ONE small block tree for the static style detectors. Each node carries:
@@ -52,9 +52,9 @@ export function parseBlocks(text, rawText = text, mode = "sass") {
   for (const frame of frames) {
     // frames are in source order, so a parent is always built before its children
     const selector = text.slice(frame.selStart, frame.open);
-    const trimmed = selector.trim();
+    const trimmed = trimGrammar(selector);
     // At-rule names are ASCII case-insensitive: @MEDIA is @media.
-    let atRule = trimmed.startsWith("@") ? (/^@([A-Za-z-]+)/.exec(trimmed)?.[1] ?? "").toLowerCase() : null;
+    let atRule = trimmed.startsWith("@") ? asciiLower(/^@([A-Za-z-]+)/.exec(trimmed)?.[1] ?? "") : null;
     // A name that is only partly interpolated (`@-#{$v}-keyframes`, `@med#{$x}`) is not knowable
     // either: it is treated as the unknown name, never as the readable prefix.
     if (atRule !== null && trimmed.slice(1).replace(/^[A-Za-z-]*/, "").startsWith(UNKNOWN)) atRule = "";
@@ -96,14 +96,16 @@ export function parseBlocks(text, rawText = text, mode = "sass") {
     // A custom property is a declaration whatever follows its colon (`--x:foo {`, `--x:fn({`); an
     // ordinary property needs whitespace or the end, because `a:hover` is a selector.
     const declaration =
-      atRule === null ? /^(?:(--[\w-]*)\s*:|([\w\u{E000}-]+)\s*:(?:\s|$))/u.exec(trimmed) : null;
+      atRule === null ? /^(?:(--[\w-]*)[ \t\n\r\f]*:|([\w\u{E000}-]+)[ \t\n\r\f]*:(?:[ \t\n\r\f]|$))/u.exec(trimmed) : null;
     const declarationName = declaration ? (declaration[1] ?? declaration[2]) : null;
     let opaque = (parent?.opaque ?? false) || (atRule !== null && OPAQUE_AT_RULES.has(atRule));
     let composed;
     let childCtx;
     let rootEmitted = false;
-    if (atRule === "at-root") {
-      const prelude = trimmed.replace(/^@at-root/i, "").trim();
+    // `@at-root` has Sass semantics in `.scss`/`.sass` ONLY (interpretsAtRoot, by file type). In every other file type it is
+    // an ordinary at-rule outside the conditional group list, so it falls through to the generic branch below: opaque.
+    if (atRule === "at-root" && interpretsAtRoot(mode)) {
+      const prelude = trimGrammar(trimmed.replace(/^@at-root/i, ""));
       if (prelude === "" || prelude.startsWith("(")) {
         const resets = prelude === "" ? true : atRootResets(prelude);
         if (resets === null) opaque = true; // a query that cannot be read is not guessed at
@@ -187,12 +189,12 @@ export function parseBlocks(text, rawText = text, mode = "sass") {
  * Names such as `media` and `supports` concern at-rules only and never decide it.
  */
 function atRootResets(prelude) {
-  const m = /^\(\s*(with|without)\s*:\s*([^()]*)\)$/i.exec(prelude);
+  const m = /^\([ \t\n\r\f]*(with|without)[ \t\n\r\f]*:[ \t\n\r\f]*([^()]*)\)$/i.exec(prelude);
   if (!m || m[2].includes(UNKNOWN)) return null;
-  const names = m[2].toLowerCase().split(/[\s,]+/).filter(Boolean);
+  const names = asciiLower(m[2]).split(/[ \t\n\r\f,]+/).filter(Boolean);
   if (names.length === 0) return null;
   const listsRule = names.includes("rule") || names.includes("all");
-  return m[1].toLowerCase() === "without" ? listsRule : !listsRule;
+  return asciiLower(m[1]) === "without" ? listsRule : !listsRule;
 }
 
 /** At-rules whose contents Sass does NOT wrap in the enclosing style rule (vendor prefix ignored). */
@@ -203,7 +205,7 @@ const OPAQUE_AT_RULES = new Set(["include", "each", "if", "else", "for", "while"
 
 /** "interpolation" | "comment" | null for one raw part of a selector head: what makes its text unknowable. */
 /** A raw head part without the comments LEADING it: they are not inside it (and may mention anything). */
-const withoutLeadingComments = (rawPart) => rawPart.replace(/^(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*(?:\n|$))*/, "");
+const withoutLeadingComments = (rawPart) => rawPart.replace(/^(?:[ \t\n\r\f]|\/\*[\s\S]*?\*\/|\/\/[^\n]*(?:\n|$))*/, "");
 
 function headPartReason(rawPart) {
   const inner = withoutLeadingComments(rawPart);
@@ -238,10 +240,10 @@ function emptyMemberInvalid(empty, mode) {
 function branchReasons(composed, resolvedHead, rawHead, parentCount, parentReasons, depth, hasParent, mode) {
   if (composed.length === 1 && (composed[0].includes(OVER_CAP) || composed[0].includes(TOO_DEEP))) return ["bound"];
   const members = splitHead(resolvedHead);
-  if (resolvedHead.trim().length > 0 && members.length > 1 && emptyMemberInvalid(members.map(([a, b]) => resolvedHead.slice(a, b).trim() === ""), mode)) {
+  if (!isAllGrammarSpace(resolvedHead) && members.length > 1 && emptyMemberInvalid(members.map(([a, b]) => isAllGrammarSpace(resolvedHead.slice(a, b))), mode)) {
     return composed.map(() => "malformed");
   }
-  const ranges = members.filter(([a, b]) => resolvedHead.slice(a, b).trim().length > 0);
+  const ranges = members.filter(([a, b]) => !isAllGrammarSpace(resolvedHead.slice(a, b)));
   const partReasons = ranges.map(([a, b]) => {
     const written = headPartReason(rawHead.slice(a, b));
     // a comment makes the member's meaning unknowable, but not its STRUCTURE: the structure view pads it with spaces,

@@ -492,8 +492,8 @@ test("Reviewer lows: a lone `-`, the :lang() grammar, a nesting selector after a
   // a quoted range: Chromium 153 discards the list, Firefox and WebKit keep it, so it is valid grammar but undecided (never malformed)
   for (const range of [':lang("en")', ':lang("*-Latn")']) await undecided(`:focus, ${range} { outline: none; }\n`, REASONS.undecided);
   // `@at-root` is Sass: native CSS discards the block, so a .css rule under one is not read, a .scss one still is
-  await undecided("@at-root { .a:focus { outline: none; } }\n", REASONS.syntax, "f.css");
-  await undecided(".b { @at-root .a:focus { outline: none; } }\n", REASONS.syntax, "f.css");
+  await undecided("@at-root { .a:focus { outline: none; } }\n", /sits inside an @include \/ control directive/, "f.css");
+  await undecided(".b { @at-root .a:focus { outline: none; } }\n", /sits inside an @include \/ control directive/, "f.css");
   assert.equal((await audit(".b { @at-root .a:focus { outline: none; } }\n", "f.scss")).findings.length, 1);
   await undecided(":focus, :lang(*-Latn) { outline: none; }\n", REASONS.undecided);
   await undecided(":focus, :lang(*) { outline: none; }\n", REASONS.undecided);

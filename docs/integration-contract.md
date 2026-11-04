@@ -433,7 +433,7 @@ list (an unlisted pseudo-class or pseudo-element, a functional pseudo-class, an 
 non-ASCII name, a top-level `&` in CSS or Less) is `selectorSyntax`, `selectorFunctional`, or the escape or placeholder reason. Only
 text that is structurally invalid is `selectorMalformed`. No input is labeled malformed for being outside G.
 
-**Grammar G** (ASCII only; whitespace is space, tab, LF, CR or FF):
+**Grammar G** (ASCII only; `ws` and `ws1` are built from the five whitespace characters defined below):
 
 ```
 list        = member *( ws "," ws member )
@@ -445,11 +445,22 @@ type        = ident
 class       = "." ident
 id          = "#" ident
 ident       = ( ALPHA | "_" ) *( ALPHA | DIGIT | "_" | "-" )   ; no escape, no leading "-" or digit, no non-ASCII
-attr        = "[" ident "]" | "[" ident "=" quoted "]"          ; the value holds no "]", backslash, quote or newline
+attr        = "[" ident "]" | "[" ident "=" quoted "]"          ; no whitespace anywhere inside the brackets
+quoted      = DQUOTE 0*vchar DQUOTE | SQUOTE 0*vchar SQUOTE      ; matching quotes; vchar is defined below
+vchar       = %x20-21 / %x23-26 / %x28-5B / %x5E-7E              ; U+0020 to U+007E except " ' backslash ]
 pseudo      = ":" pname                                          ; pname is a member of P, no argument
 not         = ":not(" ws simple-not ws ")"                       ; exactly one simple selector, see below
 nesting     = "&"                                                ; see "Nesting" below
+wschar      = %x20 / %x09 / %x0A / %x0D / %x0C                   ; the only whitespace; see "Character classes"
+ws          = *wschar
+ws1         = 1*wschar
 ```
+
+**Character classes (frozen, owner decision O1, 2026-11-04).** Each is a positive list; a character that is not named is outside G.
+- *Whitespace* means exactly these five characters: U+0020 SPACE, U+0009 TAB, U+000A LF, U+000D CR, U+000C FF. No other code point is whitespace in the selector grammar: not NBSP (U+00A0), not U+0085, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF, and not VT (U+000B). The same five characters are the only whitespace that separates compounds, surrounds a comma, surrounds the argument of `:not(`, or precedes or follows a head. A selector part that holds any other whitespace-like code point is outside G.
+- *Identifier characters* are ASCII only (ALPHA, DIGIT, `_`, `-`, as in `ident`).
+- *Quoted-value characters* (`vchar`) are the printable ASCII code points U+0020 through U+007E excluding the double quote, the single quote, the backslash and the closing bracket `]`. NUL, the other C0 controls, TAB, LF, CR, FF, DEL (U+007F) and every non-ASCII code point are not quoted-value characters. TAB, LF, CR and FF are whitespace tokens where the grammar permits whitespace; inside a quoted value they are outside G. A value that holds a character outside this class is a valid-but-unsupported attribute (`selectorSyntax`), never a decided one.
+- *Implementation rule.* The boundary is implemented by explicit predicates over these classes (grammar whitespace, ASCII identifier, quoted-value character, file-type routing). It must not use a host-language whitespace, case-folding or Unicode-property facility (`trim`, `s`, `p{...}`, `toLowerCase`, locale functions), and it must not accept a character by merely excluding a short blacklist.
 
 **P, the no-argument pseudo-class table, is closed:** `focus`, `focus-visible`, `focus-within`, `hover`, `active`. `not` is not
 in P and is not read as a no-argument pseudo-class. `:not(` is admitted only through the separately frozen `not` production:
@@ -716,7 +727,9 @@ Three versions travel independently and mean different things:
 A consumer pinning this repository should pin a commit sha rather than a tag. Tags are mutable; the
 sha is the guarantee.
 
-**`@at-root` in native CSS.** `@at-root` is Sass. A `.css` file that holds one is discarded by every browser, and the pinned Less (4.2.0) emits it unchanged as a native at-rule that every browser discards (probe: `@at-root { :focus { outline: none; } }` and `.p { @at-root .q:focus { } }` compile to themselves), so in `.css` and `.less` a rule under one (or an `@at-root <selector>` rule) is reported `selectorSyntax`, never a finding. In `.scss`/`.sass` it is read as before.
+**`@at-root` in native CSS.** `@at-root` is Sass. A `.css` file that holds one is discarded by every browser, and the pinned Less (4.2.0) emits it unchanged as a native at-rule that every browser discards (probe: `@at-root { :focus { outline: none; } }` and `.p { @at-root .q:focus { } }` compile to themselves), so in `.css` and `.less` a rule under one (or an `@at-root <selector>` rule) is never a finding (the file-type boundary below records the opaque-directive reason). In `.scss`/`.sass` it is read as before.
+
+**File-type boundary for `@at-root` (frozen, owner decision 2026-11-04).** Only `.scss` and `.sass` files interpret `@at-root`. Every other supported file type (`.css`, `.less`, and any file type not named here, which is read under the css grammar) treats `@at-root` as an ordinary at-rule outside the conditional group list, which is opaque: nothing under it contributes selector evidence, no rule under it produces a finding, and a rule that encloses one is not decided. This is one predicate over the file type (`interpretsAtRoot` on `grammarModeOf(extension)`), not a per-token exception: an at-rule with Sass-only selector semantics may be given meaning only by adding its file types to that same predicate. The reason recorded for such a rule is the opaque-directive reason.
 
 **Owner rulings (2026-11-03), frozen.**
 1. *Less emitted list.* When the pinned Less compiler (4.2.0) emits an ordinary selector list holding a member a browser discards (`> a`, from `> &`), the whole emitted list is unexaminable (`selectorSyntax`) and no sibling finding is allowed. E1 (a valid-but-unsupported member does not suppress a decided sibling) applies only when the source compiles and every relevant emitted member stays valid (narrowed by Rule L, 2026-11-04). The `g01383` case is pinned from the exact compiler output (`compilers/probe-r6-output.json`, `probe-r6b-output.json`) and the three-engine matrix.
