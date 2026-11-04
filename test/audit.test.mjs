@@ -12,7 +12,7 @@ import { mkdtemp, cp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   splitSource,
   runAudit,
@@ -372,6 +372,28 @@ test("ST-04 criterion 4: existing focus behaviour is unchanged", async () => {
     [],
   );
   assert.deepEqual(await focusRulesFor(":focus:not(:focus-visible) { outline: none; }\n"), []);
+});
+
+// --- ST-06 / #40: the issue's exact reproduction, with the evidence the issue asks for ----------------
+
+test("ST-06 criterion 1: the exact #40 .scss reproduction yields one focus finding and is not left without a subject", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "uiux-st06-"));
+  try {
+    await writeFile(
+      path.join(dir, "reproduction.scss"),
+      ":focus-visible {\n  outline: none;\n  @apply ring-0 #{!important};\n  @apply ring-2;\n}\n",
+    );
+    const report = await runAudit(dir);
+    assert.deepEqual(rulesOf(report.findings), [FOCUS_RULE]);
+    assert.equal(report.findings.length, 1);
+    assert.equal(
+      (report.detectorsWithoutSubject ?? []).some((d) => d.rule === FOCUS_RULE),
+      false,
+      "the focus rule must not be reported as having no subject",
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 // --- ST-07: a block containing SCSS interpolation is examined, not skipped --------------------------
@@ -1835,4 +1857,123 @@ test("pilot final repair: pseudo names are found on attribute-masked text, argum
     assert.deepEqual(r.rules.filter((x) => x === FOCUS_RULE), [], css);
     assert.equal(r.examined, false, css);
   }
+});
+
+test("P1 containment: the 145-byte, 24-level `& &` file is bounded before substitution, in a bounded subprocess, at explicit heap limits", async () => {
+  // Each level doubles the composed selector (two `&` per level) while the selector count stays at one, so the
+  // count and depth caps never bind. The composed byte length must be checked before the substitution.
+  const css = "a{" + "& &{".repeat(24) + ":focus{outline:none;}" + "}".repeat(25) + "\n";
+  assert.equal(Buffer.byteLength(css), 145);
+  const dir = await mkdtemp(path.join(tmpdir(), "uiux-p1-"));
+  try {
+    await writeFile(path.join(dir, "f.scss"), css);
+    const script = `
+      const { runAudit } = await import(${JSON.stringify(pathToFileURL(path.join(ROOT, "scripts/uiux.mjs")).href)});
+      const a = await runAudit(${JSON.stringify(dir)});
+      const mine = a.detectorsUnexaminable.filter((u) => u.rule === "accessibility.no-removed-focus-indicators");
+      console.log(JSON.stringify({ findings: a.findings.length, reasons: mine.map((u) => u.reason) }));`;
+    for (const heap of [80, 256]) {
+      const started = Date.now();
+      const r = spawnSync(process.execPath, [`--max-old-space-size=${heap}`, "--input-type=module", "-e", script], {
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      const took = Date.now() - started;
+      assert.equal(r.signal, null, `heap ${heap}: killed by ${r.signal} after ${took} ms`);
+      assert.equal(r.status, 0, `heap ${heap}: exit ${r.status}: ${(r.stderr || "").split("\n")[0]}`);
+      assert.ok(took < 15_000, `heap ${heap}: took ${took} ms`);
+      const out = JSON.parse(r.stdout);
+      assert.equal(out.findings, 0, `heap ${heap}: a partial finding`);
+      assert.ok(out.reasons.length >= 1 && out.reasons.every((x) => /size, depth or branch bound/.test(x)), `heap ${heap}: ${JSON.stringify(out.reasons)}`);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("P1 containment: a multi-`&` nesting that stays under the bound is still read (the guard changes only oversize selectors)", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "uiux-p1-"));
+  try {
+    await writeFile(path.join(dir, "f.scss"), "a{& &{& &{:focus{outline:none;}}}}\n");
+    const a = await runAudit(dir);
+    assert.equal(a.findings.filter((f) => f.rule === "accessibility.no-removed-focus-indicators").length, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("P1 containment: the composed-selector bound is exactly 4,096 bytes for a root head, a descendant join and an `&` substitution", async () => {
+  const reasonsOf = async (css) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "uiux-p1-"));
+    try {
+      await writeFile(path.join(dir, "f.scss"), css);
+      const a = await runAudit(dir);
+      return {
+        found: a.findings.filter((f) => f.rule === "accessibility.no-removed-focus-indicators").length,
+        bound: a.detectorsUnexaminable.filter((u) => /size, depth or branch bound/.test(u.reason)).length,
+      };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+  const x = (n) => "." + "a".repeat(n - 1); // n bytes
+  // a root head: 4,096 bytes is read, 4,097 is not
+  assert.deepEqual(await reasonsOf(`${x(4096 - 6)}:focus{outline:none;}\n`), { found: 1, bound: 0 });
+  assert.deepEqual(await reasonsOf(`${x(4097 - 6)}:focus{outline:none;}\n`), { found: 0, bound: 1 });
+  // a descendant join `parent + " " + part`: 2,047 + 1 + 2,048 = 4,096 is read, one more byte is not
+  assert.deepEqual(await reasonsOf(`${x(2047)}{ ${x(2042)}:focus{outline:none;} }\n`), { found: 1, bound: 0 });
+  assert.deepEqual(await reasonsOf(`${x(2047)}{ ${x(2043)}:focus{outline:none;} }\n`), { found: 0, bound: 1 });
+  // `@at-root` resets: the part is emitted alone, so a long parent does not count against it
+  assert.deepEqual(await reasonsOf(`${x(4090)}{ @at-root .b:focus{outline:none;} }\n`), { found: 1, bound: 0 });
+  // an `&` substitution: part `& &:focus` (9 bytes) with two `&` over a parent of p bytes is 9 + 2 * (p - 1) bytes
+  assert.deepEqual(await reasonsOf(`${x(2044)}{ & &:focus{outline:none;} }\n`), { found: 1, bound: 0 }); // 9 + 2*2043 = 4095
+  assert.deepEqual(await reasonsOf(`${x(2045)}{ & &:focus{outline:none;} }\n`), { found: 0, bound: 1 }); // 9 + 2*2044 = 4097
+});
+
+test("P1 containment: the bound is 4,096 UTF-8 bytes, not UTF-16 units (multibyte exact-limit and one-byte-over cases)", async () => {
+  const boundOf = async (css) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "uiux-p1-"));
+    try {
+      await writeFile(path.join(dir, "f.scss"), css);
+      const a = await runAudit(dir);
+      return a.detectorsUnexaminable.filter((u) => /size, depth or branch bound/.test(u.reason)).length;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+  const bytes = (s) => Buffer.byteLength(s);
+  // a class name of exactly n UTF-8 bytes whose tail is `ch` repeated (2-byte \u00e9 or 3-byte \u20ac), padded with ASCII to the exact size
+  const name = (n, ch) => {
+    const k = Math.floor((n - 1) / bytes(ch));
+    const body = "." + ch.repeat(k);
+    return body + "a".repeat(n - bytes(body));
+  };
+  for (const ch of ["\u00e9", "\u20ac"]) {
+    const exact = name(4096 - 6, ch) + ":focus"; // 4,096 bytes, far fewer UTF-16 units
+    const over = name(4097 - 6, ch) + ":focus"; // 4,097 bytes
+    assert.equal(bytes(exact), 4096);
+    assert.equal(bytes(over), 4097);
+    assert.ok(exact.length < 4096 - 1000, "the exact case has far fewer UTF-16 units than bytes");
+    assert.equal(await boundOf(`${exact}{outline:none;}\n`), 0, `exact limit, ${ch}`);
+    assert.equal(await boundOf(`${over}{outline:none;}\n`), 1, `one byte over, ${ch}`);
+    // a descendant join counts the space: parent + 1 + part
+    const parent = name(2047, ch);
+    assert.equal(await boundOf(`${parent}{ ${name(2048, ch)}{outline:none;} }\n`), 0, `join, exact, ${ch}`);
+    assert.equal(await boundOf(`${parent}{ ${name(2049, ch)}{outline:none;} }\n`), 1, `join, one over, ${ch}`);
+    // an `&` substitution counts one copy of the parent per `&`: "& &:focus" is 7 + 2 * parent bytes
+    assert.equal(await boundOf(`${name(2044, ch)}{ & &:focus{outline:none;} }\n`), 0, `ampersand, 4,095, ${ch}`);
+    assert.equal(await boundOf(`${name(2045, ch)}{ & &:focus{outline:none;} }\n`), 1, `ampersand, 4,097, ${ch}`);
+  }
+  // a part that holds both a `&` and multibyte text: "& " + name + ":focus" over the 2-byte parent ".a" is bytes(part) + 1 bytes
+  for (const ch of ["\u00e9", "\u20ac"]) {
+    const child = (total) => "& " + name(total - 1 - 2 - 6, ch) + ":focus";
+    assert.equal(bytes(child(4096)), 4095);
+    assert.equal(await boundOf(`.a{ ${child(4096)}{outline:none;} }\n`), 0, `part with & and multibyte text, exact, ${ch}`);
+    assert.equal(await boundOf(`.a{ ${child(4097)}{outline:none;} }\n`), 1, `part with & and multibyte text, one over, ${ch}`);
+  }
+  // at the stylesheet root each `&` stays one byte and still counts
+  assert.equal(await boundOf(`${"&".repeat(4090)}:focus{outline:none;}\n`), 0);
+  assert.equal(await boundOf(`${"&".repeat(4091)}:focus{outline:none;}\n`), 1);
+  // UTF-16 counting would let this through: 2,049 two-byte characters are 2,049 units but 4,098 bytes
+  assert.equal(await boundOf(`.${"\u00e9".repeat(2049)}:focus{outline:none;}\n`), 1);
 });
