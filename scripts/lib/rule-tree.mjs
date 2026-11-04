@@ -254,6 +254,8 @@ function branchReasons(composed, resolvedHead, rawHead, parentCount, parentReaso
     // the RAW part: a quoted attribute value is still a quoted value there (the structure view blanks it)
     const shape = analyzeSelector(withoutLeadingComments(rawHead.slice(a, b)), { head: true, hasParent, raw: true, depthUsed: depth, mode });
     if (shape.kind === "malformed" || shape.kind === "bound") return shape.kind;
+    // the raw text alone shows a quoted attribute value holding a backslash (the structure view blanks the value): outside G
+    if (shape.kind === "syntax" || shape.kind === "functional") return "syntax";
     // a parent reference CSS or Less allows where Sass does not (`&&`, `.a&`, a top-level `&`) cannot be spliced as text: the
     // composed selector would be glued together wrongly, so the branch is valid but not decided, for this rule and what is nested in it
     return shape.unmodelled ? "syntax" : null;

@@ -115,7 +115,7 @@ function isNotArgument(arg, raw) {
   if (/^[.#][A-Za-z_][A-Za-z0-9_-]*$/.test(a)) return true;
   if (/^:[A-Za-z-]+$/.test(a)) return P.has(a.slice(1).toLowerCase());
   const m = /^\[(.*)\]$/s.exec(a);
-  return m !== null && !m[1].includes("[") && !m[1].includes("]") && (ATTR_BARE.test(m[1]) || ATTR_QUOTED.test(m[1]) || (!raw && ATTR_BLANKED.test(m[1])));
+  return m !== null && (ATTR_BARE.test(m[1]) || ATTR_QUOTED.test(m[1]) || (!raw && ATTR_BLANKED.test(m[1])));
 }
 
 /**

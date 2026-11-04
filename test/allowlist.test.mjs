@@ -181,3 +181,22 @@ test("@at-root outside Sass: the pinned Less emits it as a native at-rule that b
   const sass = await audit(".p { @at-root .q:focus { outline: none; } }\n", "f.scss");
   assert.equal(sass.findings.length, 1);
 });
+
+test("attribute values and names stay inside G: a backslash in a quoted value, and a digit-led name, are outside it", async () => {
+  // a quoted value holding a backslash is valid CSS but not in G: the structure view blanks it, so only the raw text shows it
+  for (const m of [String.raw`[a="b\\c"]`, String.raw`[a="b\"c"]`, String.raw`[a='b\\c']`, String.raw`[a="b\c"]`]) {
+    await undecided(`:focus, ${m}`, /closed list does not positively recognise/);
+    await undecided(`:focus:not(${m})`, /closed list does not positively recognise|functional or unlisted/);
+  }
+  // a `[` inside a quoted value is in G, in a list and in :not() alike
+  await decided(`:focus, [a="[x"]`);
+  await decided(`:focus:not([a="[x"])`);
+  await undecided(":focus:not([a[b])", /closed list does not positively recognise|functional or unlisted|malformed/);
+  // a name, an id, a class or a type must start with a letter or an underscore; the attribute forms too
+  await undecided(":focus, [1a]", /closed list does not positively recognise|malformed/);
+  await undecided(":focus:not([1a])", /closed list does not positively recognise|functional or unlisted|malformed/);
+  await undecided(":focus:not(1a)", /closed list does not positively recognise|functional or unlisted|malformed/);
+  // `&&` is outside G
+  await undecided(".p { &&:focus", /closed list does not positively recognise/, "f.css", ".p { &&:focus { outline: none; } }\n");
+  await undecided(".p { &&:focus", REASON.malformed, "f.scss", ".p { &&:focus { outline: none; } }\n");
+});
