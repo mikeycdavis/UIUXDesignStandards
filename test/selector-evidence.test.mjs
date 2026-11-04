@@ -146,6 +146,10 @@ test("Dart Sass rejects a file with an empty or non-selector :is()/:where() memb
   }
   // only Sass fails to compile on a malformed selector here: the same malformed rule in .css or .less leaves a decided rule elsewhere alone
   for (const file of ["f.css", "f.less"]) assert.equal((await audit("[x= { color: red; }\n.c:focus { outline: none; }\n", file)).findings.length, 1, file);
+  // a rule nested under the offender keeps its own, stronger reason: parserBound is reported, not the file-level one
+  const deep = await audit(`:where() { .a ${":is(".repeat(33)}a, &:focus > { outline: none; } }\n`, "f.scss");
+  assert.deepEqual(deep.findings, []);
+  assert.equal(deep.unexaminable.some((u) => REASONS.bound.test(u)), true);
   // a nested forgiving list is read too (Dart Sass rejects both)
   for (const nested of [":is(:is(.a,))", ":is(.a, :where(,))"]) await undecided(`:focus, ${nested} { outline: none; }\n`, REASONS.compilerRejected, "f.scss");
   // a keyframe selector (`50%`) is not a rejected member, and a decided rule in a file that compiles still decides

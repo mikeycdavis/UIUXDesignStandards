@@ -1281,10 +1281,12 @@ export const DETECTORS = [
       // (parents come before their children, so the ancestor facts are carried down in one pass)
       const inKeyframes = new Map();
       const compilerRejecters = new Set();
+      const underRejecter = new Set();
       for (const node of nodes) {
         const parent = node.parent;
         const keyframes = parent ? inKeyframes.get(parent) === true || /keyframes$/i.test(parent.atRule ?? "") : false;
         inKeyframes.set(node, keyframes);
+        if (parent && (compilerRejecters.has(parent) || underRejecter.has(parent))) underRejecter.add(node);
         if (
           mode === "sass" &&
           !keyframes &&
@@ -1320,7 +1322,7 @@ export const DETECTORS = [
           continue;
         }
         if (focusish.length === 0) continue; // cannot be a focus rule
-        if (compilerRejecters.size > 0 && !compilerRejecters.has(node)) {
+        if (compilerRejecters.size > 0 && !compilerRejecters.has(node) && !underRejecter.has(node)) {
           note(UNEXAMINABLE_REASONS.compilerRejected);
           continue;
         }
