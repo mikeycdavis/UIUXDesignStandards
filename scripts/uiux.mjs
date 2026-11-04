@@ -1347,8 +1347,8 @@ export const DETECTORS = [
         const analysis = node.composed.map((selector) => analyzeSelector(selector, { depthUsed: node.depth, mode }));
         const listMalformed = analysis.some((a, k) => (node.reasons[k] ?? a.kind) === "malformed");
         const listBound = analysis.some((a, k) => node.reasons[k] === "bound" || a.kind === "bound");
-        // (`@at-root` is Sass: native CSS discards the whole block, so a rule under one is not read there)
-        const underAtRoot = mode === "css" && (node.atRule === "at-root" || (function () { for (let p = node.parent; p; p = p.parent) if (p.atRule === "at-root") return true; return false; })());
+        // (`@at-root` is Sass: native CSS discards the whole block, and the pinned Less emits it unchanged as a native at-rule, so a rule under one is not read there)
+        const underAtRoot = mode !== "sass" && (node.atRule === "at-root" || (function () { for (let p = node.parent; p; p = p.parent) if (p.atRule === "at-root") return true; return false; })());
         const reasonOf = (k) => {
           const written = node.reasons[k];
           const own = analysis[k].kind;
