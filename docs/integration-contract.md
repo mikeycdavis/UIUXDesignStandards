@@ -402,7 +402,7 @@ Every other at-rule is in the second table.
 | a functional or unlisted pseudo-class selector is outside the decided list of selector forms | `:is() :where() :not()` other than `:not(:focus-visible)`, `:has() :host() :nth-*()`, any other pseudo-class or functional selector, an unresolved `&` (a top-level `&` has no parent and is invalid Sass) |
 | an interpolation in the selector may make it a focus rule | an unknown interpolation anywhere in a selector, or any interpolation in a selector head |
 | a comment inside the selector may split or join its compounds | a `/* */` or `//` comment between the parts of a selector head (a comment before the head is not inside it) |
-| a selector the closed list does not positively recognise (unlisted syntax) | valid selector syntax the detector does not decide: a pseudo-element before a combinator or followed by a class, id, attribute, another pseudo-element or a pseudo-class other than `:hover :active :focus :focus-visible`, a namespace (`ns\|a`), and a selector LIST that names a pseudo-class, pseudo-element or function the grammar does not list, which a browser discards whole, so every branch of the list is undecided. A valid non-ASCII class, id or type name (`.é`) is also here but is list-safe: it contributes no evidence, a browser keeps the rest of its list, and an independently decided sibling still decides (E1) |
+| a selector the closed list does not positively recognise (unlisted syntax) | valid selector syntax the detector does not decide: a pseudo-element before a combinator or followed by a class, id, attribute, another pseudo-element or a pseudo-class other than `:hover :active :focus :focus-visible`, a namespace (`ns\|a`), and a selector LIST that names a pseudo-class, pseudo-element or function the grammar does not list, which a browser discards whole, so every branch of the list is undecided. A valid non-ASCII class, id or type name (`.é`) is also here: it contributes no evidence, and under Rule L (section 4.1) its whole rule is unexaminable |
 | the selector is malformed under the frozen grammar, so no finding can be established | a structurally invalid selector (section 4.1): an empty list member where the file's grammar rejects one (`:focus,` in `.css`, `, :focus` in every grammar), a leading combinator at the top level, or a trailing or adjacent combinator in `.css` (`:focus >`, `:focus >> a`; in `.scss` and `.less` a trailing combinator is valid-but-unsupported, and in `.less` an adjacent one is malformed), unbalanced delimiters or quotes (`[`, `(`, `)`, `"`), an incomplete attribute (`[a=]`), an invalid argument to a known functional pseudo-class (`:not()`, `:dir()`, `:nth-child()`, `:has(>)`), an invalid `&` (in `.scss`: not at the start of a compound, after a leading combinator, or in a rule with no parent); one such member makes every branch of its list, and of every rule nested under it, undecided |
 | a CSS escape in the selector may spell a focus pseudo-class | a backslash escape anywhere in a selector (for example the escaped spelling of focus) |
 | a Sass placeholder selector emits nothing unless it is extended, and an @extend may be in another file | `%name` anywhere in a selector |
@@ -415,76 +415,129 @@ Every other at-rule is in the second table.
 | it sits inside an @include / control directive / mixin whose selector semantics are not modelled | `@include`, `@each`, `@if`, `@else`, `@for`, `@while`, `@mixin`, `@function`, `@scope`, and every at-rule other than the conditional group rules `@media @supports @container @layer @document @starting-style` (`@page`, `@property`, an unknown one) |
 | a nested property block spells its declarations indirectly | `outline: { style: none }` under a focus rule; the owning rule is undecided too, because the block may restore or remove what its flat declarations show |
 
-### 4.1 The selector grammar (frozen, ST-09)
+### 4.1 The selector grammar (frozen, ST-09: closed allowlist)
 
 The detector reads a selector with a small in-repository parser (`scripts/lib/selector-parser.mjs`, with the block tree in
-`scripts/lib/rule-tree.mjs`), not with regular expressions. Syntax and detector semantics are two questions, and every
-input falls into exactly one class; none of the classes is a finding, a clean pass or an exception:
+`scripts/lib/rule-tree.mjs`), not with regular expressions. Owner decisions of 2026-11-04 (packet 28, D1 to D6) replace the earlier
+design that tried to decide everything a browser decides. The rule is now an allowlist:
 
-1. **`parserBound`** - the text exceeds a limit, so it is not read.
-2. **`selectorMalformed`** - structurally invalid under the grammar below, so no finding can be established.
-3. **valid but unsupported** (`selectorSyntax`, `selectorFunctional`, and the existing escape, placeholder, comment and
-   interpolation reasons) - valid syntax the detector does not decide: an unlisted pseudo-class or pseudo-element name, an
-   unmodelled function, a CSS escape, a namespace.
-4. **decided** - a form on the closed list.
+**Rule L.** A style rule yields a finding only if every member of its emitted selector list is built only from the closed grammar G
+below, the source file's compiler accepts the file (`compilerRejected` below), and the emitted list is valid in the target runtime.
+Otherwise the whole rule is unexaminable with a stable reason. A construct outside G never contributes evidence, never suppresses
+evidence and never lets a sibling produce a finding. A gap between this parser and a browser can therefore only turn into
+"unexaminable", never into a false finding. The earlier exception that let a valid-but-unsupported member leave a decided sibling
+standing (E1) no longer holds in general; it holds only beside members that are themselves in G.
 
-Precedence when several apply: `parserBound`, then `selectorMalformed`, then an unknowable value (comment, interpolation), then escape and placeholder, then
-`selectorFunctional` / `selectorSyntax`, then decided. A malformed member invalidates its whole list, as in a browser.
-The precedence is applied per branch (one member per nesting level); the reason a rule reports is the first undecided branch's own top, not the highest-ranked kind of any branch. Within one member, interpolation outranks a comment, then an escape, then a placeholder.
+**Valid but unsupported is not malformed.** The two are different classes. A construct that CSS, Sass or Less accepts but G does not
+list (an unlisted pseudo-class or pseudo-element, a functional pseudo-class, an escape, a namespace, an attribute operator, a
+non-ASCII name, a top-level `&` in CSS or Less) is `selectorSyntax`, `selectorFunctional`, or the escape or placeholder reason. Only
+text that is structurally invalid is `selectorMalformed`. No input is labeled malformed for being outside G.
 
-**Grammar.** A selector list is one or more complex selectors separated by commas; an empty member is invalid except where the
-file's grammar drops it (the table below). A complex selector
-is compounds joined by a descendant (whitespace), `>`, `+` or `~` combinator, with no leading, trailing or adjacent
-combinator (a nested rule head may lead with one when it has a parent, and in Sass may not combine it with `&`; Less drops a trailing one and Dart Sass omits or joins it). A compound is
-one optional type or `*` followed by any number of `#id`, `.class`, `[attribute]`, `:pseudo-class`, `::pseudo-element`
-parts; a type selector only starts a compound. `[attribute]` is a name, or a name, an operator
-(`= ~= |= ^= $= *=`), a quoted string or identifier value and an optional `i` or `s` flag; `[a=]` and an unclosed `[` are malformed. `&` is
-the parent selector, optionally joined to an identifier suffix (`&-x`); where it may appear depends on the file's grammar (the table below). Functional pseudo-classes: `:is :where :not  :host :host-context :-webkit-any :-moz-any` take a
-comma list of selectors with no empty member; `:has` takes a comma list of relative selectors (a leading combinator is allowed);
-`:nth-child :nth-last-child` take An+B (`even`, `odd`, `an+b`, an integer) and optionally `of` a selector list; `:nth-of-type
-:nth-last-of-type` take An+B; `:dir` takes one identifier (only `ltr` and `rtl` mean anything); `:lang` takes a comma list of language ranges. An argument that does not fit is
-malformed. The one decided functional form is `:not(:focus-visible)`.
+**Grammar G** (ASCII only; whitespace is space, tab, LF, CR or FF):
 
-**Forgiving and unforgiving lists.** `:is()` and `:where()` are forgiving, as in a browser: `:is(,)`, `:is(.a,)`, `:where(.a,)` and `:is(.a,,.b)` are valid, and so is `:dir(x)`; all are
-`selectorFunctional` (valid, not decided), never malformed. `:not() :has() () :host() :host-context()` and `:lang()` are unforgiving: an empty member
-(`:not(,)`, `:not(.a,)`, `:lang(en,)`), an empty argument, `:dir()` and `:dir(1)` are malformed.
+```
+list        = member *( ws "," ws member )
+member      = compound *( combinator compound )          ; never leading or trailing
+combinator  = ws1 | ws ">" ws | ws "+" ws | ws "~" ws
+compound    = ( type | "*" | nesting ) *simple | 1*simple
+simple      = class | id | attr | pseudo | not
+type        = ident
+class       = "." ident
+id          = "#" ident
+ident       = ( ALPHA | "_" ) *( ALPHA | DIGIT | "_" | "-" )   ; no escape, no leading "-" or digit, no non-ASCII
+attr        = "[" ident "]" | "[" ident "=" quoted "]"          ; the value holds no "]", backslash, quote or newline
+pseudo      = ":" pname                                          ; pname is a member of P, no argument
+not         = ":not(" ws simple-not ws ")"                       ; exactly one simple selector, see below
+nesting     = "&"                                                ; see "Nesting" below
+```
 
-The old vendor aliases `:matches()`, `:-webkit-any()` and `:-moz-any()` are not in the closed list: engines differ, so each is an unlisted name that undecides its list. An escaped pseudo-class or pseudo-element name is never decoded and may name nothing a browser knows (`:foo\:b`), so it undecides its list (an escaped class, id or type name stays an unmodelled member that does not). A lone `-` and `-` before a digit are not identifiers. A member that reaches the size, depth or branch bound bounds the whole rule: no sibling decides (`parserBound`). `::after&` (a nesting selector after a pseudo-element) is a misplaced member.
+**P, the no-argument pseudo-class table, is closed:** `focus`, `focus-visible`, `focus-within`, `hover`, `active`. `not` is not
+in P and is not read as a no-argument pseudo-class. `:not(` is admitted only through the separately frozen `not` production:
+`:not(` + optional whitespace + exactly one allowed simple selector + optional whitespace + `)`. The allowed simple selector is
+one `class`, `id`, `attr`, a `pseudo` from P, or a `type`. It holds no combinator, no comma, no `&`, no nested `:not(` and no
+other function. `disabled`, `enabled`, `checked`, `visited`, `link`, `first-child`, `last-child`, `only-child`, `empty` and
+`root` are valid but unsupported and therefore unexaminable until evidence supports a separately reviewed expansion of this
+contract. An adoption-repository usage count does not by itself broaden P.
 
-**Invalid at run time.** A browser discards the whole list when it holds a pseudo-element inside a functional argument of an unforgiving function (`:not(::before)`), a bare `:lang(*)`, any pseudo-class
-after a non-functional pseudo-element (`::before:first-child`, and also `::before:hover`, `::selection:hover`, `::placeholder:hover`, `::marker:hover`: Chromium drops these; it keeps some vendor and newer ones such as `::-webkit-scrollbar-thumb:hover`, `::file-selector-button:hover` and `::details-content:hover`, which the detector still treats the same way, conservatively; `::part(x)` is not modelled, so it undecides its list although Chromium accepts `::part(x):hover`), a namespace prefix it cannot resolve, or an unlisted pseudo-class or
-pseudo-element name. Inside `:is()` and `:where()` such a member drops only itself (Chromium keeps `:is(::before)`, `:where(:foo)`, `:is(ns|a)`), so there it undecides nothing. Each of these is valid syntax the detector does not model, so it is `selectorFunctional` or `selectorSyntax` (never `selectorMalformed`), and it leaves its
-whole list undecided: no sibling establishes a finding. A valid but unmodelled member that does NOT invalidate the list (a top-level `&` in CSS or Less, a trailing combinator or a doubled one in Sass, a trailing one in Less, `> &` in CSS, a valid non-ASCII name, a
-functional form such as `:is(.a)`, an escape, a placeholder) is the E1 case: it contributes no evidence and does not suppress a finding that another fully decided branch establishes.
-An ordinary list holding a structurally invalid member (`malformed`) is undecided as a whole in every grammar.
+**Outside G** (each is valid-but-unsupported unless it is structurally invalid): `:is() :where() :has() :nth-*() :lang() :dir()
+:host*() ::slotted() ::part()` and every other functional pseudo-class, every pseudo-element, vendor prefixes, any pseudo-class
+name not in P, namespaces, escapes, non-ASCII names, attribute operators and flags and unquoted values, interpolation,
+placeholders, comments inside a selector, a leading, trailing or doubled combinator, and the `&` forms listed under Nesting.
+`:is()` and `:where()` remain outside the boundary: a member holding one is `selectorFunctional` and the parser does not read
+inside them. A restricted admission is a separately approved future increment.
 
-**Extension to grammar.** The detector scans `.css`, `.scss` and `.less` (`STYLE_EXTENSIONS`). `.sass` (the indented syntax) uses the Sass grammar but is not scanned: the block scanner reads braces.
+**Outcomes and reasons.** Every input falls into exactly one class; none is a finding, a clean pass or an exception. Precedence,
+applied per rule: `parserBound`, then `selectorMalformed`, then `compilerRejected` (file level, below), then an unknowable value
+(comment, interpolation), then escape and placeholder, then `selectorFunctional` / `selectorSyntax`, then decided. A rule that is
+itself malformed keeps `selectorMalformed` and a rule that is itself bounded keeps `parserBound`, even in a rejected file.
 
-| Extension | Grammar | Top-level `&` and `.a&` | Empty list member | Trailing combinator (`.a >`) |
-| --- | --- | --- | --- | --- |
-| `.css` | native CSS | valid (`:scope` / nesting selector; also `> &`), not modelled: `selectorSyntax`, E1; but `&-x` and `&b` are malformed (Chromium drops them) | any empty member is malformed | malformed |
-| `.scss`, `.sass` | Sass parent selector | malformed (`&` needs a parent and starts a compound) | leading is malformed; trailing and doubled commas are dropped, so valid | valid-but-unsupported: Dart Sass omits the member (or joins it to what is nested under it), `selectorSyntax`, E1; a doubled combinator likewise |
-| `.less` | Less | valid and means nothing: `selectorSyntax`, E1; `> &` is accepted but emitted flat as `> .a`, a selector every browser discards, so it is valid-but-unsupported (never malformed) and its list is undecided | leading and doubled are malformed; a trailing comma is dropped | dropped by the compiler: `selectorSyntax`, E1 |
+| Reason | When | Finding possible |
+| --- | --- | --- |
+| `parserBound` | a limit below is reached by the rule, a member or an ancestor | no, for the whole rule |
+| `selectorMalformed` | structurally invalid: an unbalanced delimiter, an unterminated string, `[a=]`, an empty or leading-comma member where the file's grammar rejects it, a misplaced `*` or type | no |
+| `compilerRejected` | the pinned compiler rejects the file | no, for every other rule in the file |
+| interpolation, comment | `#{}` or a comment inside the selector | no |
+| escape, placeholder | a CSS escape or a `%name` | no |
+| `selectorFunctional` | a functional pseudo-class outside G | no |
+| `selectorSyntax` | any other valid syntax outside G | no |
+| decided | every member in G | yes, by the existing declaration model |
 
-In `.scss` a leading combinator combined with `&` (`> &`) is malformed (Dart Sass emits it as invalid CSS); Chromium accepts it, so in `.css` it is valid and not modelled (`selectorSyntax`, E1); pinned Less 4.2.0 accepts it but emits `> .a` (probe-r6-output.json), which every browser discards whole, so in `.less` it is valid-but-unsupported and undecides its list; owner ruling 1 asked for E1 here and the emitted output contradicts it, so this is reported to the owner. A doubled combinator (`.a > > b`) is malformed in `.css` and `.less` and omitted by Dart Sass (valid-but-unsupported in `.scss`); in every grammar a leading comma and an unbalanced delimiter are malformed. The table is pinned to
-Dart Sass 1.77.8 and Less 4.2.0, run in an isolated environment (inputs, outputs and hashes in the ST-09 evidence): Dart Sass rejects top-level `&`, `.a&` and `&&`, accepts a trailing and a doubled comma and rejects a leading one,
-and omits `.a > > .b` and `.a >` as invalid CSS; Less accepts a top-level `&` (it names nothing), normalises `.a >` and `.a,` to `.a`, and rejects `.a > > .b`, a leading comma and a doubled comma. Behavior that is ambiguous or differs between compiler versions is valid-but-unsupported, not decided. (Dart Sass 1.77.8
-rejects `:is(,)` and `:where(.a,)` in `.scss`; they remain valid CSS and are read as valid-but-unsupported.)
-Native CSS (`.css`) has no Sass: an interpolation (`#{...}`), a placeholder (`%name`) or a comment between selector parts leaves the list undecided, because the three engines discard such a list whole (WPT-independent matrix, ST-09 evidence). `:is()` and `:where()` drop any member that does not parse (not only an unknown name), so a defect inside them never makes the list malformed; a defect outside them still does. An attribute namespace prefix (`[ns|a]`, `[*|a]`, `[|a]`) is valid syntax the detector does not decide and undecides its list; `:has()` inside `:has()` and a complex selector inside `:host()` or `:host-context()` are invalid at run time and undecide it (WPT css/selectors/parsing at b08e29bf).
-Preprocessing behavior is judged from the exact emitted output of the pinned compilers (probe-r6-output.json, probe-r6b-output.json): a member the compiler omits contributes nothing, a sibling it retains and the detector decides may establish a finding (E1), a member the compiler rejects or whose emission cannot be established emits nothing and is reported unexaminable, never a finding.
+**Ordinary (unforgiving) lists.** A structurally invalid member makes the whole list invalid, as in a browser: `selectorMalformed`.
+A valid member outside G leaves the rule unexaminable. `:focus, .a:hover` is decided; `:focus, :is(.a, .b)` and
+`:focus, :disabled` are unexaminable.
 
-**Escapes, placeholders and unknowable members.** A CSS escape (`\:`, `\31 `) and a Sass placeholder (`%name`) are scanned as single tokens and never decoded: the member is valid but not decided (`escape`, `placeholder`), it contributes no evidence, and it does not suppress a finding that another fully parsed, decided member of the same list establishes. A structurally invalid member anywhere in the list, including inside the member that holds an escape, still makes the whole list `selectorMalformed`; a backslash with nothing valid after it is malformed. A member containing an interpolation or a comment is not scanned (its text is unknowable), so a defect inside that same member is not established; the other members are.
+**Nesting (`&`).** `&` is in G only as the first token of a compound in a rule that has a parent, followed only by simple selectors
+(`&:focus`, `& > a`, `& &`). Anything else is outside G:
 
-**A parent reference with no parent.** `&` at the stylesheet root (or after `@at-root`) follows the extension table: `selectorMalformed` in `.scss`, valid-but-unsupported (`selectorSyntax`) in `.css` and `.less`.
+| Form | `.css` | `.scss`, `.sass` | `.less` |
+| --- | --- | --- | --- |
+| `&` first in a compound, with a parent | in G | in G | in G |
+| `&` with no parent (stylesheet root, after `@at-root`) | valid, means `:scope`: `selectorSyntax` | rejected by Dart Sass: `selectorMalformed` for the rule, `compilerRejected` for the rest of the file | valid, names nothing: `selectorSyntax` |
+| suffix or glued forms (`&-x`, `.a&`, `&&`) | `&-x`, `&b` discarded by Chromium; not in G: `selectorSyntax` | `.a&`, `&&` rejected: `selectorMalformed`, `compilerRejected` for the file; `&-x` is valid Sass but not in G: `selectorSyntax` | not in G: `selectorSyntax` |
+| leading combinator with `&` (`> &`) | valid, not in G: `selectorSyntax` | invalid CSS emitted: `selectorMalformed` | the pinned Less emits `> a`, which every browser discards: `selectorSyntax` for the whole emitted list |
 
-**Reason order against the declarations.** A selector-level `parserBound` or `selectorMalformed` is reported before anything the declarations say (an unreadable `outline` value, for example): malformed input never takes its reason from outline evidence, and never becomes a finding.
+**Extension to grammar.** The detector scans `.css`, `.scss` and `.less` (`STYLE_EXTENSIONS`). `.sass` uses the Sass grammar but is not scanned.
+Empty list members: `.css` rejects any empty member (`selectorMalformed`); Dart Sass rejects a leading one and drops a trailing or
+doubled one; Less rejects a leading or doubled one and drops a trailing one. A trailing or doubled combinator is `selectorMalformed`
+in `.css` and `.less`-rejected forms; where the pinned compiler omits or normalizes it, the member is `selectorSyntax`. The table is
+pinned to Dart Sass 1.77.8 and Less 4.2.0 by the probes in the ST-09 evidence; behavior that is ambiguous or differs between
+versions is valid-but-unsupported. In native CSS an interpolation, a placeholder or a comment between selector parts leaves the
+list undecided (three engines discard it whole). `@at-root` in a `.css` file is discarded by every browser: `selectorSyntax`.
 
-**Limits** (a change to any of them is a decision, not a tuning): 4,096 bytes per rule head or composed selector; 65,536
-composed bytes per stylesheet, spent in source order; 256 composed branches per rule; depth 32, counting every recursively
-parsed block (style rules, group and other at-rules, property blocks, directive and mixin bodies) and functional-argument
-nesting in one budget. Every count and length is computed with checked or saturating arithmetic and refused at the bound before
-any multiplication, concatenation, recursion or allocation, so a hostile input (`a{` then `& &{` repeated 24 times) is
-read in linear time and memory and yields `parserBound`, never an exception, a hang or a partial finding.
+**`compilerRejected`.** The detector never runs Sass or Less. When the pinned Dart Sass rejects a `.scss`/`.sass` file, the whole file
+is unexaminable and no other rule in it produces a finding, because no CSS is emitted. The detector models this for the forms pinned
+by probe: an empty or non-selector `:is()`/`:where()` argument or member (`:is(,)`, `:where(.a,)`, `:where()`, `:is(.a, 123)`), and a
+selector that is malformed. A rejection for a reason outside selectors (an undefined variable, a missing mixin) cannot be detected
+without the compiler and is a stated residual risk. In `.css` no compiler applies; a parse failure is `selectorMalformed`. In
+`.less`, a source Less rejects is unexaminable as a file only for the forms pinned by probe; where Less emits an invalid list instead
+(`> &` emitting `> a`), the rule is `selectorSyntax` for that whole list and other rules are unaffected.
+
+**Escapes, placeholders and unknowable members.** A CSS escape and a Sass placeholder are scanned as single tokens and never
+decoded: the member is valid but not decided, and under Rule L its whole rule is unexaminable. A structurally invalid member
+anywhere in the list still makes it `selectorMalformed`. A member containing an interpolation or a comment is not scanned.
+
+**Reason order against the declarations.** A selector-level `parserBound` or `selectorMalformed` is reported before anything the
+declarations say; malformed input never takes its reason from outline evidence and never becomes a finding.
+
+**Limits** (a change to any of them is a decision, not a tuning): 4,096 UTF-8 bytes per rule head or composed selector; 65,536
+composed bytes per stylesheet, spent in source order; 256 composed branches per rule; depth 32, counting every recursively parsed
+block (style rules, group and other at-rules, property blocks, directive and mixin bodies). Every count and length is computed with
+a remaining-budget check (checked or saturating arithmetic) and refused at the bound before any addition, multiplication, join,
+substitution, recursion or allocation, so a hostile input (`a{` then `& &{` repeated 24 times) is read in linear time and memory
+and yields `parserBound`, never an exception, a hang or a partial finding.
+
+**Module limits.** `selector-parser.mjs` stays under 500 lines and `rule-tree.mjs` under 300; no affected file exceeds the
+800-line escalation threshold; no dependency is added; no compiler runs during an audit.
+
+**Stop triggers** (a design reassessment, never another repair round): a real Medium-or-higher defect in the parser or the allowlist
+predicate; a finding on a rule any required engine drops; a decided construct outside G; an allowlisted construct classified
+malformed; a fresh-seed unclassified difference or invariant violation; a module or file over its limit; a need for a dependency or
+for compiler execution at audit time; a required change to a bound, a stable reason or an approved decision.
+
+**Residual risks.** Fewer findings on exotic lists (accepted). A file the pinned compiler rejects for a non-selector reason is not
+detected as `compilerRejected`. `ident` is stricter than CSS, so valid non-ASCII names are unexaminable. The engines disagree on some
+forms, and the allowlist avoids those forms; the check that a finding implies every engine keeps the rule is only as good as the
+corpora. P is a minimal, deliberately conservative list.
 
 **Nested property blocks.** A relevant nested property block (`outline: { style: none }`) makes the rule that owns it, and
 every rule nested under that rule, undecided (`a nested property block spells its declarations indirectly`).
@@ -503,8 +556,8 @@ main decided but the closed list does not (functional selectors, `all:`, `!impor
 values, nested inheritance, `@layer`, directives, placeholders, escapes, selector interpolation) is now
 unexaminable, so `validate` moves from failed to not-evaluated for those rules.
 
-A selector list is read branch by branch: a decided focus branch still establishes a finding beside an off-list branch, which is
-recorded as unexaminable. Cross-rule interaction (an indicator declared by another rule) is not part of the decided model, as on main.
+A selector list is read as a whole (Rule L, section 4.1): a decided focus branch establishes a finding only when every other member of the
+list is also in the closed grammar G; an off-list member makes the whole rule unexaminable. Cross-rule interaction (an indicator declared by another rule) is not part of the decided model, as on main.
 
 `evidenceSurface` is present on both commands, always, with not-attempted defaults:
 
@@ -666,5 +719,7 @@ sha is the guarantee.
 **`@at-root` in native CSS.** `@at-root` is Sass. A `.css` file that holds one is discarded by every browser, so a rule under one (or an `@at-root <selector>` rule) is reported `selectorSyntax`, never a finding. In `.scss`/`.sass` it is read as before.
 
 **Owner rulings (2026-11-03), frozen.**
-1. *Less emitted list.* When the pinned Less compiler (4.2.0) emits an ordinary selector list holding a member a browser discards (`> a`, from `> &`), the whole emitted list is unexaminable (`selectorSyntax`) and no sibling finding is allowed. E1 (a valid-but-unsupported member does not suppress a decided sibling) applies only when the source compiles and every relevant emitted member stays valid. The `g01383` case is pinned from the exact compiler output (`compilers/probe-r6-output.json`, `probe-r6b-output.json`) and the three-engine matrix.
-2. *Sass compile failure.* When the pinned Dart Sass (1.77.8) rejects a `.scss`/`.sass` file, the whole file is unexaminable: no sibling in the list and no other rule in the file produces a finding, because no CSS is emitted. The reason is `compilerRejected`; the construct is not relabeled malformed when it is valid CSS. The detector models this for the forms pinned by probe: an empty `:is()`/`:where()` argument or member (`:is(,)`, `:where(.a,)`, `:where()`), a member that does not start like a selector (`:is(.a, 123)`), and a selector that is malformed under the grammar. A rule that is itself malformed keeps `selectorMalformed`. The same sources in `.css` and `.less` are not Sass, and E1 applies there.
+1. *Less emitted list.* When the pinned Less compiler (4.2.0) emits an ordinary selector list holding a member a browser discards (`> a`, from `> &`), the whole emitted list is unexaminable (`selectorSyntax`) and no sibling finding is allowed. E1 (a valid-but-unsupported member does not suppress a decided sibling) applies only when the source compiles and every relevant emitted member stays valid (narrowed by Rule L, 2026-11-04). The `g01383` case is pinned from the exact compiler output (`compilers/probe-r6-output.json`, `probe-r6b-output.json`) and the three-engine matrix.
+2. *Sass compile failure.* When the pinned Dart Sass (1.77.8) rejects a `.scss`/`.sass` file, the whole file is unexaminable: no sibling in the list and no other rule in the file produces a finding, because no CSS is emitted. The reason is `compilerRejected`; the construct is not relabeled malformed when it is valid CSS. The detector models this for the forms pinned by probe: an empty `:is()`/`:where()` argument or member (`:is(,)`, `:where(.a,)`, `:where()`), a member that does not start like a selector (`:is(.a, 123)`), and a selector that is malformed under the grammar. A rule that is itself malformed keeps `selectorMalformed`. The same sources in `.css` and `.less` are not Sass; under Rule L they are still unexaminable, because they are outside G.
+
+**Owner decisions (2026-11-04), frozen.** D1 adopt Rule L and G; D2 re-scope ST-09 (#45) and ST-08 (#43) to the allowlist, preserving their other criteria, with closure a separate audit; D3 P is `focus`, `focus-visible`, `focus-within`, `hover`, `active`, with `:not(` only through the `not` production; D4 `:is()`/`:where()` stay outside G; D5 classifier v15 frozen before fresh seeds; D6 the preserved ST-09 lineage continues and integrates main by a normal merge commit (no rebase, force-push, cherry-pick rewrite or history deletion). Not authorized: releases, tags, VERSION changes, dependencies, compiler execution at audit time, policy exceptions, branch deletion, changes to PR #42 or #44.
