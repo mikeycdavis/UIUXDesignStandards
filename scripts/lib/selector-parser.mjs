@@ -57,9 +57,9 @@ export function byteLength(text, cap = LIMITS.headBytes) {
 // `not` is NOT in it: `:not(` is read only through the `not` production below. Any other pseudo name is valid but unsupported.
 const P = new Set(["focus", "focus-visible", "focus-within", "hover", "active"]);
 const IDENT = /^[A-Za-z_][A-Za-z0-9_-]*$/;
-const ATTR_QUOTED = /^\s*[A-Za-z_][A-Za-z0-9_-]*\s*=\s*(?:"[^"\\\]\n]*"|'[^'\\\]\n]*')\s*$/;
-const ATTR_BLANKED = /^\s*[A-Za-z_][A-Za-z0-9_-]*\s*=\s{2,}$/; // the structure view blanks a quoted value (quotes included) to 2+ spaces
-const ATTR_BARE = /^\s*[A-Za-z_][A-Za-z0-9_-]*\s*$/;
+const ATTR_QUOTED = /^[A-Za-z_][A-Za-z0-9_-]*=(?:"[^"'\\\]\n]*"|'[^"'\\\]\n]*')$/;
+const ATTR_BLANKED = /^[A-Za-z_][A-Za-z0-9_-]*=\s{2,}$/; // the structure view blanks a quoted value (quotes included) to 2+ spaces
+const ATTR_BARE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const ATTR_EMPTY_RAW = /^\s*[A-Za-z_][A-Za-z0-9_-]*\s*[~|^$*]?=\s*$/; // `[a=]` in source text
 const ATTR_EMPTY_VIEW = /^\s*[A-Za-z_][A-Za-z0-9_-]*\s*[~|^$*]?=\s?$/; // `[a=]` in the structure view, where a quoted value is 2+ spaces
 const FORGIVING_OPEN = /:(is|where)\(/i;

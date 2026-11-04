@@ -200,3 +200,13 @@ test("attribute values and names stay inside G: a backslash in a quoted value, a
   await undecided(".p { &&:focus", /closed list does not positively recognise/, "f.css", ".p { &&:focus { outline: none; } }\n");
   await undecided(".p { &&:focus", REASON.malformed, "f.scss", ".p { &&:focus { outline: none; } }\n");
 });
+
+test("attr is exactly `[ident]` or `[ident=quoted]`: no whitespace inside the brackets, no quote of either kind inside the value", async () => {
+  for (const m of ["[ a ]", "[a ]", "[ a]", '[a = "b"]', '[a= "b"]', '[a ="b"]', "[a = 'b']", `[a="x'y"]`, `[a='x"y']`]) {
+    await undecided(`:focus, ${m}`, /closed list does not positively recognise/);
+    await undecided(`:focus:not(${m})`, /closed list does not positively recognise|functional or unlisted/);
+  }
+  // spaces inside the value are in G
+  await decided(`:focus, [a="x y"]`);
+  await decided(`:focus:not( [a='x y'] )`);
+});
