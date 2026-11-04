@@ -103,12 +103,38 @@ export function classifySelector(text, options = {}) {
  * list undecided (the caller's job), without that member being malformed.
  */
 export function analyzeSelector(text, options = {}) {
+  const found = analyzeForgiven(text, options);
+  // Dart Sass refuses `:is(,)`, `:where()`, `:where(.a,)` and `:is(.a, 123)` although they are valid CSS: a .scss/.sass file holding one does not compile
+  if (options.mode !== "sass" || !FORGIVING_OPEN.test(text) || !forgivingRejected(text, options)) return found;
+  return { ...found, compilerRejected: true };
+}
+
+function analyzeForgiven(text, options) {
   const first = analyzeCore(text, options);
   if (first.kind !== "malformed" || !FORGIVING_OPEN.test(text)) return first;
   // :is() and :where() drop a member that does not parse (the argument is a forgiving selector list): repair the text without those members
   // and read it again. Only a defect OUTSIDE every forgiving list stays malformed.
   const repaired = repairForgiving(text, options);
   return repaired === text ? first : analyzeCore(repaired, options);
+}
+
+/** Does any :is() or :where() argument hold a member Sass cannot read as a selector (empty, or not starting like one: `123`), recursively? */
+function forgivingRejected(text, options) {
+  let i = 0;
+  for (;;) {
+    const open = text.slice(i).search(FORGIVING_OPEN);
+    if (open < 0) return false;
+    const argStart = i + open + text.slice(i + open).indexOf("(") + 1;
+    const argEnd = matchingParen(text, argStart);
+    if (argEnd < 0) return false;
+    const inner = text.slice(argStart, argEnd);
+    for (const [a, b] of splitHead(inner)) {
+      const member = inner.slice(a, b);
+      if (!/^\s*[A-Za-z_\-.#:*&%\[\\>+~|\u0080-\uffff]/.test(member) || forgivingRejected(member, options)) return true;
+    }
+    if (inner.trim() === "") return true;
+    i = argEnd + 1;
+  }
 }
 
 const FORGIVING_OPEN = /:(is|where)\(/i;

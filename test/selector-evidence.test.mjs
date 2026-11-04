@@ -18,6 +18,7 @@ const REASONS = {
   nested: /nested property block spells/,
   syntax: /closed list does not positively recognise/,
   functional: /functional or unlisted pseudo-class/,
+  compilerRejected: /pinned Sass compiler rejects/,
   interpolation: /interpolation in the selector/,
 };
 
@@ -115,17 +116,36 @@ test("valid but unsupported is not malformed", async () => {
 });
 
 test("forgiving lists and :dir(x) are valid-but-unsupported, never malformed", async () => {
-  for (const arg of [":is(,)", ":is(.a,)", ":where(.a,)", ":dir(x)", ":is(.a,,.b)"]) {
-    const alone = await audit(`:focus${arg} { outline: none; }\n`);
-    assert.deepEqual(alone.findings, [], arg);
-    assert.match(alone.unexaminable[0], REASONS.functional, arg);
-    // a decided sibling still decides (E1)
-    const beside = await audit(`:focus, .b${arg} { outline: none; }\n`);
-    assert.equal(beside.findings.length, 1, arg);
-    assert.match(beside.unexaminable[0], REASONS.functional, arg);
+  // native CSS and Less accept these lists (probe-r6-output.json); Dart Sass does not (see the next test)
+  for (const file of ["f.css", "f.less"]) {
+    for (const arg of [":is(,)", ":is(.a,)", ":where(.a,)", ":dir(x)", ":is(.a,,.b)"]) {
+      const alone = await audit(`:focus${arg} { outline: none; }\n`, file);
+      assert.deepEqual(alone.findings, [], arg);
+      assert.match(alone.unexaminable[0], REASONS.functional, arg);
+      // a decided sibling still decides (E1): the source compiles and every emitted member is valid
+      const beside = await audit(`:focus, .b${arg} { outline: none; }\n`, file);
+      assert.equal(beside.findings.length, 1, arg);
+      assert.match(beside.unexaminable[0], REASONS.functional, arg);
+    }
   }
+  assert.match((await audit(":focus:dir(x) { outline: none; }\n")).unexaminable[0], REASONS.functional);
   // unforgiving lists stay malformed
   for (const arg of [":not(,)", ":not(.a,)", ":has(,)", ":dir()", ":lang(en,)"]) await undecided(`:focus${arg} { outline: none; }\n`, REASONS.malformed);
+});
+
+test("Dart Sass rejects a file with an empty or non-selector :is()/:where() member: the whole .scss file is unexaminable, no sibling decides (owner ruling 2)", async () => {
+  for (const arg of [":is(,)", ":is(.a,)", ":where(.a,)", ":where()", ":is(.a, 123)"]) {
+    // the offending rule is valid CSS, so it is not labeled malformed
+    await undecided(`:focus, .b${arg} { outline: none; }\n`, REASONS.compilerRejected, "f.scss");
+    // a separate rule elsewhere in the file is not read either
+    const other = await audit(`.b${arg} { color: red; }\n.c:focus { outline: none; }\n`, "f.scss");
+    assert.deepEqual(other.findings, [], arg);
+    assert.match(other.unexaminable[0], REASONS.compilerRejected, arg);
+    // the same source in CSS or Less is not Sass: the decided sibling decides
+    assert.equal((await audit(`:focus, .b${arg} { outline: none; }\n`, "f.css")).findings.length, 1, arg);
+  }
+  // a keyframe selector (`50%`) is not a rejected member, and a decided rule in a file that compiles still decides
+  assert.equal((await audit("@keyframes k { 50% { color: red; } }\n:focus { outline: none; }\n", "f.scss")).findings.length, 1);
 });
 
 test(":is() and :where() drop only the member a browser rejects, so the decided sibling still decides (Chromium keeps these lists)", async () => {
@@ -213,7 +233,9 @@ test("a browser-rejected member undecides its list even when another form names 
 
 test("a defect that only the composed selector shows belongs to every rule nested under it, even one with its own comment", async () => {
   for (const file of ["f.scss", "f.css", "f.less"]) {
-    await undecided(":nth-child(2n+1) { &-x { :focus/**/a { outline: none; } } }\n", REASONS.malformed, file);
+    const r = await audit(":nth-child(2n+1) { &-x { :focus/**/a { outline: none; } } }\n", file);
+    assert.deepEqual(r.findings, [], file);
+    assert.equal(r.unexaminable.some((u) => REASONS.malformed.test(u)), true, file); // (the .scss file also records the compiler rejection on the outer rule)
   }
 });
 
@@ -467,4 +489,13 @@ test("Less g01383 pin: a parent that ends in a combinator is rewritten by the co
   const r = await audit('.a >, a/**/b { [x="v"],:focus-visible :focus-within { outline: none; } }\n', "f.less");
   assert.deepEqual(r.findings, []);
   assert.equal(r.unexaminable.length >= 1, true);
+});
+
+test("owner ruling 1: a Less list whose emitted output holds a browser-invalid member (`> a`) is wholly unexaminable; E1 needs every emitted member valid", async () => {
+  // pinned Less 4.2.0 emits `a { > &, &:focus {} }` flat as `> a, a:focus`, which Chromium, Firefox and WebKit discard whole (matrix-tgt.txt)
+  for (const css of ["a { > &, &:focus { outline: none; } }\n", "a { &:focus, > & { outline: none; } }\n", ".a { :focus, > & { outline: none; } }\n"]) {
+    await undecided(css, REASONS.syntax, "f.less");
+  }
+  // native CSS keeps `> &` (nesting relative selector) in every engine: there the decided sibling decides
+  assert.equal((await audit("a { > &, &:focus { outline: none; } }\n", "f.css")).findings.length, 1);
 });

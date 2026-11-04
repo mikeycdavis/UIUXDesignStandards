@@ -516,6 +516,7 @@ const UNEXAMINABLE_REASONS = {
   parserBound: "the selector or its expansion exceeds the parser's size, depth or branch bound, so it is not read",
   selectorMalformed: "the selector is malformed under the frozen grammar, so no finding can be established",
   selectorComment: "a comment inside the selector may split or join its compounds",
+  compilerRejected: "the pinned Sass compiler rejects a selector in this file, so it emits no CSS and no rule in it can be read",
   selectorSyntax: "a selector the closed list does not positively recognise (unlisted syntax)",
   selectorEscape: "a CSS escape in the selector may spell a focus pseudo-class",
   selectorFunctional: "a functional or unlisted pseudo-class selector is outside the decided list of selector forms",
@@ -1275,6 +1276,31 @@ export const DETECTORS = [
       // rule's own flat declarations show: the owning rule is then not decided either.
       // (the owner AND every rule nested under it)
       const ownsPropNest = propNestOwned(nodes, (name) => FOCUS_RELEVANT_PROPERTY.test(name) || name.includes(UNKNOWN));
+      // A .scss/.sass file that Dart Sass rejects emits no CSS at all: no rule in it, whatever its selector, is read.
+      // (a malformed selector, or an empty or unparseable :is()/:where() member, which is valid CSS but not valid Sass)
+      // (parents come before their children, so the ancestor facts are carried down in one pass)
+      const inKeyframes = new Map();
+      const compilerRejecters = new Set();
+      const underRejecter = new Set();
+      for (const node of nodes) {
+        const parent = node.parent;
+        const keyframes = parent ? inKeyframes.get(parent) === true || /keyframes$/i.test(parent.atRule ?? "") : false;
+        inKeyframes.set(node, keyframes);
+        if (parent && (compilerRejecters.has(parent) || underRejecter.has(parent))) underRejecter.add(node);
+        if (
+          mode === "sass" &&
+          !keyframes &&
+          !(node.rootEmitted || node.inside || node.dataBlock || node.opaque) &&
+          node.propNest === null &&
+          node.atRule === null &&
+          node.composed.some((selector, k) => {
+            const a = analyzeSelector(selector, { depthUsed: node.depth, mode });
+            return a.compilerRejected === true || (node.reasons[k] ?? a.kind) === "malformed";
+          })
+        ) {
+          compilerRejecters.add(node);
+        }
+      }
       for (const node of nodes) {
         if (node.rootEmitted || node.inside || node.dataBlock) continue;
         // the line anchor (ST-05): the first non-whitespace character of the rule head
@@ -1296,6 +1322,10 @@ export const DETECTORS = [
           continue;
         }
         if (focusish.length === 0) continue; // cannot be a focus rule
+        if (compilerRejecters.size > 0 && !compilerRejecters.has(node) && !underRejecter.has(node)) {
+          note(UNEXAMINABLE_REASONS.compilerRejected);
+          continue;
+        }
         if (ownsPropNest.has(node)) {
           note(UNEXAMINABLE_REASONS.nestedProperty);
           continue;
@@ -1336,6 +1366,7 @@ export const DETECTORS = [
           if (own === "bound" || listBound) return UNEXAMINABLE_REASONS.parserBound;
           // an invalid member makes the browser discard the WHOLE list, so every branch is undecided
           if (written === "malformed" || listMalformed) return UNEXAMINABLE_REASONS.selectorMalformed;
+          if (analysis.some((a) => a.compilerRejected)) return UNEXAMINABLE_REASONS.compilerRejected;
           if (written === "comment") return UNEXAMINABLE_REASONS.selectorComment;
           if (written === "interpolation" || own === "interpolation") return UNEXAMINABLE_REASONS.selectorInterpolation;
           if (own === "escape") return UNEXAMINABLE_REASONS.selectorEscape;
