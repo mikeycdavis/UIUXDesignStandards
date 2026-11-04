@@ -20,6 +20,7 @@ const REASONS = {
   functional: /functional or unlisted pseudo-class/,
   compilerRejected: /pinned Sass compiler rejects/,
   interpolation: /interpolation in the selector/,
+  undecided: /closed list does not positively recognise|functional or unlisted pseudo-class/,
 };
 
 async function audit(css, file = "f.scss") {
@@ -88,10 +89,11 @@ test("P2 (trailing combinator): a list holding a structurally invalid member pro
     await undecided(`${head} { outline: none; }\n`, REASONS.malformed, "f.css");
   }
   for (const head of [":focus >", ":focus >> .a"]) await undecided(`${head} { outline: none; }\n`, REASONS.syntax);
+  // Rule L (2026-11-04): the omitted member is valid-but-unsupported, so it undecides the whole rule (was: the retained sibling decided)
   for (const head of [":focus, :not(.a) >", ":focus, .b:focus > > .c", ".b:focus > > .c, :focus"]) {
     const r = await audit(`${head} { outline: none; }\n`);
-    assert.equal(r.findings.length, 1, head);
-    assert.match(r.unexaminable[0], head.includes(":not(") ? REASONS.functional : REASONS.syntax, head);
+    assert.equal(r.findings.length, 0, head);
+    assert.match(r.unexaminable[0], REASONS.syntax, head);
   }
   // CSS rejects any empty member; Dart Sass drops a trailing or doubled comma (pinned compiler evidence)
   for (const head of [":focus,", ":focus,, .a", ", :focus"]) await undecided(`${head} { outline: none; }\n`, REASONS.malformed, "f.css");
@@ -101,16 +103,18 @@ test("P2 (trailing combinator): a list holding a structurally invalid member pro
 });
 
 test("malformed delimiters, quotes and attributes", async () => {
-  for (const head of [":focus[", ":focus[a", ":focus[a=]", ":focus[=x]", ":focus:not(", ":focus)", ":focus:not(.a", ":focus:is(", ":focus:nth-child()", ":focus:nth-child(2n+)", ":focus:dir()", ":focus:has(>)", ":focus.", ":focus#", ":focus:::before"]) {
+  for (const head of [":focus[", ":focus[a", ":focus[a=]", ":focus[=x]", ":focus:not(", ":focus)", ":focus:not(.a", ":focus:is(", ":focus.", ":focus#", ":focus:::before"]) {
     await undecided(`${head} { outline: none; }\n`, REASONS.malformed);
   }
+  // an argument the parser does not read is outside G, never malformed
+  for (const head of [":focus:nth-child()", ":focus:nth-child(2n+)", ":focus:dir()", ":focus:has(>)"]) await undecided(`${head} { outline: none; }\n`, REASONS.functional);
 });
 
 test("valid but unsupported is not malformed", async () => {
-  await undecided(":focus, :foo { outline: none; }\n", REASONS.syntax);
-  // a valid functional member undecides only its own branch; the decided sibling still decides
+  await undecided(":focus, :foo { outline: none; }\n", REASONS.functional);
+  // Rule L: a valid functional member undecides the whole rule (was: only its own branch; the decided sibling decided)
   const f = await audit(":focus, :is(.a) { outline: none; }\n");
-  assert.equal(f.findings.length, 1);
+  assert.equal(f.findings.length, 0);
   assert.match(f.unexaminable[0], REASONS.functional);
   await undecided(":focus, ns|a { outline: none; }\n", REASONS.syntax);
 });
@@ -122,15 +126,17 @@ test("forgiving lists and :dir(x) are valid-but-unsupported, never malformed", a
       const alone = await audit(`:focus${arg} { outline: none; }\n`, file);
       assert.deepEqual(alone.findings, [], arg);
       assert.match(alone.unexaminable[0], REASONS.functional, arg);
-      // a decided sibling still decides (E1): the source compiles and every emitted member is valid
+      // Rule L: the member is outside G, so a decided sibling does not decide (was E1: it did)
       const beside = await audit(`:focus, .b${arg} { outline: none; }\n`, file);
-      assert.equal(beside.findings.length, 1, arg);
+      assert.equal(beside.findings.length, 0, arg);
       assert.match(beside.unexaminable[0], REASONS.functional, arg);
     }
   }
   assert.match((await audit(":focus:dir(x) { outline: none; }\n")).unexaminable[0], REASONS.functional);
   // unforgiving lists stay malformed
-  for (const arg of [":not(,)", ":not(.a,)", ":has(,)", ":dir()", ":lang(en,)"]) await undecided(`:focus${arg} { outline: none; }\n`, REASONS.malformed);
+  for (const arg of [":not(,)", ":not(.a,)"]) await undecided(`:focus${arg} { outline: none; }\n`, REASONS.malformed);
+  // the other unforgiving functions are not read: outside G, never malformed
+  for (const arg of [":has(,)", ":dir()", ":lang(en,)"]) await undecided(`:focus${arg} { outline: none; }\n`, REASONS.functional);
 });
 
 test("Dart Sass rejects a file with an empty or non-selector :is()/:where() member: the whole .scss file is unexaminable, no sibling decides (owner ruling 2)", async () => {
@@ -141,13 +147,13 @@ test("Dart Sass rejects a file with an empty or non-selector :is()/:where() memb
     const other = await audit(`.b${arg} { color: red; }\n.c:focus { outline: none; }\n`, "f.scss");
     assert.deepEqual(other.findings, [], arg);
     assert.match(other.unexaminable[0], REASONS.compilerRejected, arg);
-    // the same source in CSS or Less is not Sass: the decided sibling decides
-    assert.equal((await audit(`:focus, .b${arg} { outline: none; }\n`, "f.css")).findings.length, 1, arg);
+    // the same source in CSS or Less is not Sass: no compiler rejection, but the member is outside G (Rule L), so the sibling does not decide
+    assert.equal((await audit(`:focus, .b${arg} { outline: none; }\n`, "f.css")).findings.length, 0, arg);
   }
   // only Sass fails to compile on a malformed selector here: the same malformed rule in .css or .less leaves a decided rule elsewhere alone
   for (const file of ["f.css", "f.less"]) assert.equal((await audit("[x= { color: red; }\n.c:focus { outline: none; }\n", file)).findings.length, 1, file);
   // a rule nested under the offender keeps its own, stronger reason: parserBound is reported, not the file-level one
-  const deep = await audit(`:where() { .a ${":is(".repeat(33)}a, &:focus > { outline: none; } }\n`, "f.scss");
+  const deep = await audit(`:where() { .a .${"b".repeat(4100)}, &:focus > { outline: none; } }\n`, "f.scss");
   assert.deepEqual(deep.findings, []);
   assert.equal(deep.unexaminable.some((u) => REASONS.bound.test(u)), true);
   // a nested forgiving list is read too (Dart Sass rejects both)
@@ -156,15 +162,15 @@ test("Dart Sass rejects a file with an empty or non-selector :is()/:where() memb
   assert.equal((await audit("@keyframes k { 50% { color: red; } }\n:focus { outline: none; }\n", "f.scss")).findings.length, 1);
 });
 
-test(":is() and :where() drop only the member a browser rejects, so the decided sibling still decides (Chromium keeps these lists)", async () => {
+test(":is() and :where() are outside G (D4): the parser does not read inside them, so the sibling does not decide, whatever the browser keeps", async () => {
   for (const file of ["f.css", "f.scss", "f.less"]) {
     for (const member of [":is(::before)", ":where(:foo)", ":is(:foo(1))", ":where(:bar(x))", ":is(:lang(*))", ":is(ns|a)", ":where(::before:hover)"]) {
       const r = await audit(`.b:focus, ${member} { outline: none; }\n`, file);
-      assert.equal(r.findings.length, 1, member + file);
+      assert.equal(r.findings.length, 0, member + file);
+      assert.match(r.unexaminable[0], REASONS.functional, member + file);
     }
   }
-  // `::part(x)` is not modelled, so it undecides its list even though Chromium accepts `::part(x):hover`
-  assert.equal((await audit(".b:focus, ::part(x):hover { outline: none; }\n")).findings.length, 0); // ::part is not modelled: conservative
+  assert.equal((await audit(".b:focus, ::part(x):hover { outline: none; }\n")).findings.length, 0);
 });
 
 test("per-extension grammar: a top-level parent reference", async () => {
@@ -175,19 +181,20 @@ test("per-extension grammar: a top-level parent reference", async () => {
     await undecided(`${head} { outline: none; }\n`, REASONS.syntax, "f.less");
   }
   for (const head of [".a&:focus", "&&:focus"]) await undecided(`${head} { outline: none; }\n`, REASONS.malformed, "f.scss");
-  // E1: the unmodelled but valid member does not suppress a sibling decided by another branch
+  // Rule L: the unmodelled but valid member is outside G, so a sibling does not decide (was E1: it did)
   for (const file of ["f.css", "f.less"]) {
     const r = await audit("&:focus, .b:focus { outline: none; }\n", file);
-    assert.equal(r.findings.length, 1, file);
+    assert.equal(r.findings.length, 0, file);
     assert.match(r.unexaminable[0], REASONS.syntax, file);
   }
   // Chromium drops `&-x` and `&b` (a nesting selector is not joined to an identifier); Sass and Less join them
-  for (const head of ["&-x", "&b", ".c&-x"]) await undecided(`a { ${head}:focus { outline: none; } }\n`, REASONS.malformed, "f.css");
+  // (outside G: valid-but-unsupported, `selectorSyntax`; the contract no longer labels a glued suffix malformed)
+  for (const head of ["&-x", "&b", ".c&-x"]) await undecided(`a { ${head}:focus { outline: none; } }\n`, REASONS.syntax, "f.css");
   for (const head of ["&-x:focus", "&b:focus"]) assert.equal((await audit(`a { ${head} { outline: none; } }\n`, "f.less")).unexaminable.some((u) => REASONS.malformed.test(u)), false);
   // `> &`: valid CSS nesting (all three engines keep it), so a decided sibling decides (E1) in .css. Pinned Less 4.2.0 accepts it but emits it flat
   // as `> .a` (probe-r6-output.json), a selector every browser discards whole: valid-but-unsupported, never malformed, and the list is undecided
   const css = await audit("a { .c:focus, > &:focus { outline: none; } }\n", "f.css");
-  assert.equal(css.findings.length, 1);
+  assert.equal(css.findings.length, 0); // Rule L: `> &` is outside G
   assert.match(css.unexaminable[0], REASONS.syntax);
   await undecided("a { .c:focus, > &:focus { outline: none; } }\n", REASONS.syntax, "f.less");
   // a leading combinator with &: an error in Sass; valid CSS (Chromium accepts `a { > & {} }`) and valid Less, not modelled
@@ -205,24 +212,24 @@ test("per-extension grammar: empty list members and trailing combinators", async
   await undecided(", .b:focus { outline: none; }\n", REASONS.malformed, "f.less");
   await undecided(".b:focus > { outline: none; }\n", REASONS.syntax, "f.less");
   const beside = await audit(".c:focus, .b:focus > { outline: none; }\n", "f.less");
-  assert.equal(beside.findings.length, 1);
+  assert.equal(beside.findings.length, 0); // Rule L: the dropped trailing combinator is outside G
   assert.match(beside.unexaminable[0], REASONS.syntax);
   await undecided(".b:focus > > a { outline: none; }\n", REASONS.malformed, "f.less");
   await undecided(".b:focus > { outline: none; }\n", REASONS.malformed, "f.css");
   // Dart Sass omits it and emits the siblings
   await undecided(".b:focus > { outline: none; }\n", REASONS.syntax, "f.scss");
-  assert.equal((await audit(".c:focus, .b > > a { outline: none; }\n", "f.scss")).findings.length, 1);
+  assert.equal((await audit(".c:focus, .b > > a { outline: none; }\n", "f.scss")).findings.length, 0); // Rule L
 });
 
 test("a list that is invalid at run time suppresses its siblings, with the functional or syntax reason, never malformed", async () => {
   for (const file of ["f.css", "f.scss", "f.less"]) {
-    await undecided("ns|a, :foo, ::before:first-child, .b:focus { outline: none; }\n", REASONS.syntax, file);
-    await undecided(".b:focus, :foo { outline: none; }\n", REASONS.syntax, file);
-    await undecided(".b:focus, :not(::before) { outline: none; }\n", REASONS.syntax, file); // the sibling takes the list-level reason
-    await undecided(".b:focus, :has(:foo) { outline: none; }\n", REASONS.syntax, file);
-    for (const bad of ["::before:hover", "a::before:focus", "::selection:active", "::placeholder:focus-visible"]) await undecided(`.b:focus, ${bad} { outline: none; }\n`, REASONS.syntax, file); // Chromium drops the whole list
-    await undecided(".b:focus, :lang(*) { outline: none; }\n", REASONS.syntax, file);
-    await undecided(".b:focus, ::before:first-child { outline: none; }\n", REASONS.syntax, file);
+    await undecided("ns|a, :foo, ::before:first-child, .b:focus { outline: none; }\n", REASONS.undecided, file);
+    await undecided(".b:focus, :foo { outline: none; }\n", REASONS.undecided, file);
+    await undecided(".b:focus, :not(::before) { outline: none; }\n", REASONS.undecided, file); // the sibling takes the list-level reason
+    await undecided(".b:focus, :has(:foo) { outline: none; }\n", REASONS.undecided, file);
+    for (const bad of ["::before:hover", "a::before:focus", "::selection:active", "::placeholder:focus-visible"]) await undecided(`.b:focus, ${bad} { outline: none; }\n`, REASONS.undecided, file); // Chromium drops the whole list
+    await undecided(".b:focus, :lang(*) { outline: none; }\n", REASONS.undecided, file);
+    await undecided(".b:focus, ::before:first-child { outline: none; }\n", REASONS.undecided, file);
   }
 });
 
@@ -235,22 +242,24 @@ test("a browser-rejected member undecides its list even when another form names 
       assert.equal(r.unexaminable.length >= 1, true, bad + file);
     }
   }
-  // a valid functional member alone does not: the decided sibling still decides
-  assert.equal((await audit(":focus, :is(.a) :lang(en) { outline: none; }\n")).findings.length, 1);
+  // Rule L: a valid functional member alone undecides the rule too
+  assert.equal((await audit(":focus, :is(.a) :lang(en) { outline: none; }\n")).findings.length, 0);
 });
 
 test("a defect that only the composed selector shows belongs to every rule nested under it, even one with its own comment", async () => {
   for (const file of ["f.scss", "f.css", "f.less"]) {
     const r = await audit(":nth-child(2n+1) { &-x { :focus/**/a { outline: none; } } }\n", file);
     assert.deepEqual(r.findings, [], file);
-    assert.equal(r.unexaminable.some((u) => REASONS.malformed.test(u)), true, file); // (the .scss file also records the compiler rejection on the outer rule)
+    // `&-x` under a functional parent is outside G: unexaminable (valid-but-unsupported), never a finding (was: a composed defect, malformed)
+    assert.equal(r.unexaminable.length >= 1, true, file);
+    assert.equal(r.unexaminable.some((u) => REASONS.malformed.test(u)), false, file);
   }
 });
 
-test("a parent reference spliced mid-compound is not composed as text: CSS and Less read it as unmodelled, the decided sibling still decides", async () => {
+test("a parent reference spliced mid-compound is not composed as text: CSS and Less read it as unmodelled, and the sibling does not decide (Rule L)", async () => {
   for (const file of ["f.css", "f.less"]) {
     const r = await audit(".p { :focus&, :focus { outline: none; } }\n", file);
-    assert.equal(r.findings.length, 1, file);
+    assert.equal(r.findings.length, 0, file); // Rule L: the glued member is outside G
     assert.match(r.unexaminable[0], REASONS.syntax, file);
     await undecided(".p { :focus& { :focus { outline: none; } } }\n", REASONS.syntax, file); // what is nested under it is not composed against glued text
   }
@@ -267,9 +276,8 @@ test("mutation kills: splice flags beside other syntax, and Less rewriting under
   // Less rewrites a parent that ends in a combinator: a child that leads with one is not read as a doubled combinator
   await undecided(".p > { + .c:focus { outline: none; } }\n", REASONS.syntax, "f.less");
   await undecided(".p > { + .c:focus { outline: none; } }\n", REASONS.malformed, "f.css");
-  // an oversized functional nesting in an ancestor outranks a comment in the rule that holds the outline
-  const deep = ":is(".repeat(31) + ".b" + ")".repeat(31);
-  await undecided(`.p { ${deep} { :focus/**/a { outline: none; } } }\n`, REASONS.bound, "f.css");
+  // an oversized ancestor head outranks a comment in the rule that holds the outline
+  await undecided(`.p { .${"b".repeat(4100)} { :focus/**/a { outline: none; } } }\n`, REASONS.bound, "f.css");
 });
 
 test("a malformed selector never takes its reason from the declarations (outline evidence is read last)", async () => {
@@ -306,9 +314,9 @@ test("depth: 32 is read and 33 is bound, in every kind of block", async () => {
   // property blocks
   const pb = await audit(nest(40, focus, "outline: {"));
   assert.deepEqual(pb.findings, []);
-  // functional-argument nesting shares the budget: 31 blocks leave 1 level; 2 nested functions exceed it
-  await undecided(nest(30, ":focus:is(:is(:is(.a))){outline:none;}"), REASONS.bound);
-  assert.equal((await audit(nest(2, ":focus:is(:is(.a)){outline:none;}"))).findings.length, 0); // :is is undecided, never a finding
+  // functional arguments are not read (Rule L / D4), so their nesting costs no depth: unexaminable, never bound, never a finding
+  await undecided(nest(30, ":focus:is(:is(:is(.a))){outline:none;}"), REASONS.functional);
+  assert.equal((await audit(nest(2, ":focus:is(:is(.a)){outline:none;}"))).findings.length, 0);
 });
 
 test("a stylesheet-wide total: 65,536 composed bytes are spent in source order", () => {
@@ -343,7 +351,7 @@ test("linear scaling: doubling a 1 MB-class input at most roughly doubles the ti
 
 test("interpolation, at-rules and repeated `&` suffixes", async () => {
   await undecided("#{$x}:focus { outline: none; }\n", REASONS.interpolation);
-  await undecided(":focus, :dir(#{$d}) { outline: none; }\n", /malformed|closed list|functional/);
+  await undecided(":focus, :dir(#{$d}) { outline: none; }\n", /malformed|closed list|functional|interpolation/);
   assert.equal((await audit("@media (min-width:1px){ :focus { outline: none; } }\n")).findings.length, 1);
   assert.equal((await audit("@at-root { .a:focus { outline: none; } }\n")).findings.length, 1);
   assert.equal((await audit(".a { &:focus { outline: none; } }\n")).findings.length, 1);
@@ -362,7 +370,7 @@ test("E1: an escape contributes no evidence and is never decoded; it does not su
   const ESC = /CSS escape/;
   for (const head of [".a\\+b, :focus-visible", ".a\\:b, :focus-visible", ":focus, .a\\\\"]) {
     const r = await audit(`${head} { outline: none; }\n`);
-    assert.equal(r.findings.length, 1, head);
+    assert.equal(r.findings.length, 0, head); // Rule L: an escape undecides the whole rule (was E1: the sibling decided)
     assert.match(r.unexaminable[0], ESC, head);
   }
   // an escape-only list: nothing decides, and an escaped spelling of focus is not read as focus
@@ -390,8 +398,8 @@ test("reason precedence: parserBound, selectorMalformed, comment/interpolation, 
 
 test("ambiguous pseudo forms stay valid-but-unsupported: a reason, never a finding or a clean result", async () => {
   // a pseudo-class other than the decided ones after a pseudo-element: list-invalid, unlisted syntax
-  await undecided(":focus, .x::before:first-child { outline: none; }\n", REASONS.syntax);
-  await undecided(".x::before:focus-within:focus { outline: none; }\n", REASONS.syntax);
+  await undecided(":focus, .x::before:first-child { outline: none; }\n", REASONS.undecided);
+  await undecided(".x::before:focus-within:focus { outline: none; }\n", REASONS.undecided);
   // a pseudo-element inside a functional argument: valid-but-unsupported, its own branch is undecided
   const r = await audit(":focus:not(::before) { outline: none; }\n");
   assert.deepEqual(r.findings, []);
@@ -444,10 +452,10 @@ test("a valid non-ASCII name is unsupported but list-safe: no evidence of its ow
     assert.deepEqual(alone.findings, [], file);
     assert.match(alone.unexaminable[0], REASONS.syntax, file);
     const beside = await audit(".\u00e9:focus, .b:focus { outline: none; }\n", file);
-    assert.equal(beside.findings.length, 1, file);
+    assert.equal(beside.findings.length, 0, file); // Rule L: a non-ASCII name is outside G (was E1: the sibling decided)
     assert.match(beside.unexaminable[0], REASONS.syntax, file);
     // a non-ASCII pseudo-class NAME is an unlisted pseudo-class, which a browser discards whole
-    await undecided(":focus, :\u00e9 { outline: none; }\n", REASONS.syntax, file);
+    await undecided(":focus, :\u00e9 { outline: none; }\n", REASONS.undecided, file);
   }
 });
 
@@ -455,41 +463,43 @@ test("native CSS has no interpolation, placeholder or comment padding: a list ho
   for (const member of ["#{$x}", "%ph", "a/**/b"]) {
     await undecided(`${member}, :focus { outline: none; }\n`, /interpolation|placeholder|comment|closed list/, "f.css");
     await undecided(`:focus, ${member} { outline: none; }\n`, /interpolation|placeholder|comment|closed list/, "f.css");
-    // in Sass the same member is resolved by the compiler, and the decided sibling decides (E1)
-    assert.equal((await audit(`:focus, ${member} { outline: none; }\n`, "f.scss")).findings.length, 1, member);
+    // in Sass the member is resolved by the compiler, but it is outside G, so the sibling does not decide (was E1: it did)
+    assert.equal((await audit(`:focus, ${member} { outline: none; }\n`, "f.scss")).findings.length, 0, member);
   }
 });
 
-test("Reviewer M1: a member beyond the depth or size bound bounds the whole rule, whatever its siblings decide", async () => {
-  const deep = ":is(".repeat(40);
-  for (const head of [`:focus, ${deep}a`, `:focus, ${deep}a)`, `:focus, ${deep}`, `:focus, ${":not(".repeat(40)}${"a,".repeat(40)})`]) {
+test("Reviewer M1: a member beyond the size bound bounds the whole rule, whatever its siblings decide", async () => {
+  const wide = `.${"a".repeat(4097)}`;
+  for (const head of [`:focus, ${wide}`, `${wide}, :focus`, `:focus, ${wide}:hover`]) {
     for (const file of ["f.css", "f.scss", "f.less"]) await undecided(`${head} { outline: none; }\n`, REASONS.bound, file);
   }
+  // deep functional nesting is not read: it is functional, within the byte bound
+  for (const file of ["f.css", "f.scss", "f.less"]) await undecided(`:focus, ${":is(".repeat(40)}a${")".repeat(40)} { outline: none; }\n`, REASONS.functional, file);
 });
 
 test("Reviewer M2: an escaped pseudo name is never decoded and may name nothing a browser knows, so its list is undecided", async () => {
   for (const member of [":foo\\:b", ":focus-visible\\31 x", "::after\\:b", ":\\66 ocus"]) {
     for (const file of ["f.css", "f.scss", "f.less"]) await undecided(`:focus, ${member} { outline: none; }\n`, /CSS escape|closed list/, file);
   }
-  // an escaped class name is only an unmodelled member: the decided sibling still decides (E1)
-  assert.equal((await audit(":focus, .a\\:b { outline: none; }\n")).findings.length, 1);
+  // an escaped class name is outside G too (Rule L): the sibling does not decide (was E1: it did)
+  assert.equal((await audit(":focus, .a\\:b { outline: none; }\n")).findings.length, 0);
 });
 
 test("Reviewer lows: a lone `-`, the :lang() grammar, a nesting selector after a pseudo-element, a CSS placeholder behind an escape, old vendor aliases", async () => {
-  for (const member of ["-", "-1", ":lang(1)", ":lang(-)", ":lang(en fr)"]) await undecided(`:focus, ${member} { outline: none; }\n`, REASONS.malformed, "f.css");
-  // valid :lang() ranges: an identifier (non-ASCII, leading hyphen), or a quoted string; an unquoted wildcard is invalid at run time
-  for (const range of [":lang(é)", ":lang(-x)", ":lang(en, de-CH)"]) assert.equal((await audit(`:focus, ${range} { outline: none; }\n`)).findings.length, 1, range);
+  for (const member of ["-", "-1"]) await undecided(`:focus, ${member} { outline: none; }\n`, REASONS.malformed, "f.css");
+  // :lang() is outside G (the parser does not read its argument): functional, never malformed, never a finding
+  for (const member of [":lang(1)", ":lang(-)", ":lang(en fr)", ":lang(é)", ":lang(-x)", ":lang(en, de-CH)"]) await undecided(`:focus, ${member} { outline: none; }\n`, REASONS.functional, "f.css");
   // a quoted range: Chromium 153 discards the list, Firefox and WebKit keep it, so it is valid grammar but undecided (never malformed)
-  for (const range of [':lang("en")', ':lang("*-Latn")']) await undecided(`:focus, ${range} { outline: none; }\n`, REASONS.syntax);
+  for (const range of [':lang("en")', ':lang("*-Latn")']) await undecided(`:focus, ${range} { outline: none; }\n`, REASONS.undecided);
   // `@at-root` is Sass: native CSS discards the block, so a .css rule under one is not read, a .scss one still is
   await undecided("@at-root { .a:focus { outline: none; } }\n", REASONS.syntax, "f.css");
   await undecided(".b { @at-root .a:focus { outline: none; } }\n", REASONS.syntax, "f.css");
   assert.equal((await audit(".b { @at-root .a:focus { outline: none; } }\n", "f.scss")).findings.length, 1);
-  await undecided(":focus, :lang(*-Latn) { outline: none; }\n", REASONS.syntax);
-  await undecided(":focus, :lang(*) { outline: none; }\n", REASONS.syntax);
+  await undecided(":focus, :lang(*-Latn) { outline: none; }\n", REASONS.undecided);
+  await undecided(":focus, :lang(*) { outline: none; }\n", REASONS.undecided);
   await undecided(":focus, ::after& { outline: none; }\n", REASONS.syntax, "f.css");
   await undecided(":focus, \\:b%ph { outline: none; }\n", /CSS escape|closed list|placeholder/, "f.css");
-  for (const alias of [":matches(.a)", ":-moz-any(.a)", ":-webkit-any(.a)"]) await undecided(`:focus, ${alias} { outline: none; }\n`, REASONS.syntax);
+  for (const alias of [":matches(.a)", ":-moz-any(.a)", ":-webkit-any(.a)"]) await undecided(`:focus, ${alias} { outline: none; }\n`, REASONS.undecided);
 });
 
 test("Less g01383 pin: a parent that ends in a combinator is rewritten by the compiler, so what is nested under it is unmodelled and no finding stands on it", async () => {
@@ -504,6 +514,6 @@ test("owner ruling 1: a Less list whose emitted output holds a browser-invalid m
   for (const css of ["a { > &, &:focus { outline: none; } }\n", "a { &:focus, > & { outline: none; } }\n", ".a { :focus, > & { outline: none; } }\n"]) {
     await undecided(css, REASONS.syntax, "f.less");
   }
-  // native CSS keeps `> &` (nesting relative selector) in every engine: there the decided sibling decides
-  assert.equal((await audit("a { > &, &:focus { outline: none; } }\n", "f.css")).findings.length, 1);
+  // native CSS keeps `> &` (nesting relative selector) in every engine, but it is outside G (Rule L): the sibling does not decide (was E1)
+  assert.equal((await audit("a { > &, &:focus { outline: none; } }\n", "f.css")).findings.length, 0);
 });

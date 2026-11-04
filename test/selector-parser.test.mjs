@@ -4,17 +4,19 @@ import { analyzeSelector, classifySelector, composeBounded, splitHead, byteLengt
 
 const cls = (t, o) => classifySelector(t, o);
 
-test("decided forms", () => {
-  for (const s of [":focus", "a:focus-visible", ".a > .b:hover", "input[type=text]:focus", "a:not(:focus-visible)", ":focus-within", "li:nth-child(2n+1)"]) {
-    const r = cls(s);
-    assert.ok(r === null || r === "functional", `${s} -> ${r}`);
+test("decided forms: only G, P and the restricted not production", () => {
+  for (const s of [":focus", "a:focus-visible", ".a > .b:hover", "a:not(:focus-visible)", ":focus-within", "a:active", "*:focus", "#x.y[z]:focus", "a:not( .b )", '[a="b"]:focus']) {
+    assert.equal(cls(s, { raw: true }), null, s);
   }
-  assert.equal(cls(":focus"), null);
-  assert.equal(cls("a:not(:focus-visible)"), null);
+  // outside G, never malformed
+  for (const s of ["li:nth-child(2n+1)", "input[type=text]:focus", ":disabled", ":checked", ":visited", ":link", ":first-child", ":empty", ":root", "a:not(.b .c)", "a:not(:disabled)"]) {
+    assert.notEqual(cls(s), null, s);
+    assert.notEqual(cls(s), "malformed", s);
+  }
 });
 
 test("malformed", () => {
-  for (const s of ["", "> :focus", ":not()", "a[", "a[b=]", ":not(.a", ".a)", ":focus..x", "a::", "&"]) {
+  for (const s of ["", "> :focus", ":not()", "a[", "a[b=]", ":not(.a", ".a)", ":focus..x", "a::", "&", ":not(,)", ":not(.a,)"]) {
     assert.equal(cls(s), "malformed", s);
   }
   assert.equal(cls("& .a", { head: true }), null);
@@ -28,17 +30,17 @@ test("valid but unsupported is not malformed", () => {
   assert.equal(cls("ns|a"), "syntax");
   assert.equal(cls(".a\\:b"), "escape");
   assert.equal(cls("%ph"), "placeholder");
+  assert.equal(cls("::before"), "syntax");
+  assert.equal(cls(".a\\ "), "escape"); // an escaped space is a valid class name (N3)
 });
 
 test("bounds", () => {
   assert.equal(cls("a".repeat(4097)), "bound");
   assert.equal(cls("a".repeat(4096)), null);
+  // functional arguments are not read, so nesting them costs no depth: they stay functional within the byte bound
   const nest = (d) => ":is(".repeat(d) + "a" + ")".repeat(d);
-  assert.equal(cls(nest(31)), "functional");
-  assert.equal(cls(nest(32)), "functional");
-  assert.equal(cls(nest(33)), "bound");
-  assert.equal(cls(nest(33), { depthUsed: 0 }), "bound");
-  assert.equal(cls(nest(5), { depthUsed: 30 }), "bound");
+  for (const d of [31, 32, 33, 500]) assert.equal(cls(nest(d)), "functional", String(d));
+  assert.equal(cls(nest(1000)), "bound"); // 4 * 1000 + 1 + 1000 > 4096
 });
 
 test("saturating arithmetic", () => {
@@ -109,57 +111,48 @@ test("mutation kills: byte length, saturating multiply, exact stylesheet budget"
 });
 
 test("mutation kills: argument grammars", () => {
-  for (const s of [":not(.a,,.b)", ":not(,.a)", ":lang(n odd)", ":lang(en,)", ":dir()", ":nth-of-type(2n of .a)", "[a~b]", "[a~bc]", "[a^]", ":foo(\"x)", ":nth-child(2n+)"]) {
+  for (const s of [":not(.a,,.b)", ":not(,.a)", ":not()", ":not(,)", ":not(.a,)", "[a=]", ":foo(\"x)", ":is(.a"]) {
     assert.equal(classifySelector(s), "malformed", s);
   }
   assert.equal(classifySelector(".\u00e9:focus"), "syntax");
   assert.equal(classifySelector("\u00e9:focus"), "syntax");
-  assert.equal(classifySelector(":lang(en, fr)"), "functional");
-  for (const s of [":is(.a,,.b)", ":is(,.a)", ":is(,)", ":is(.a,)", ":where(.a,)", ":dir(x)", ":is()"]) assert.equal(classifySelector(s), "functional", s);
-  for (const s of [":not(,)", ":not(.a,)", ":has(,)", ":dir()", ":dir(1)", ":dir(a b)"]) assert.equal(classifySelector(s), "malformed", s);
-  assert.equal(analyzeSelector(":lang(*)").unknownName, true);
-  assert.equal(analyzeSelector(":lang(*-en)").unknownName, true); // an unquoted wildcard is not an identifier
-  assert.equal(analyzeSelector(':lang("*-en")', { raw: true }).unknownName, true); // engines disagree on a quoted range
-  for (const t of [":lang(\u00e9)", ":lang(-x)", ':lang("en")']) assert.notEqual(analyzeSelector(t, { raw: true }).kind, "malformed", t);
-  for (const t of [":lang(1)", ":lang(-)", ":lang(-1)", ":lang(en fr)"]) assert.equal(analyzeSelector(t, { raw: true }).kind, "malformed", t);
-  assert.equal(analyzeSelector(":not(::before)").unknownName, true);
-  assert.equal(analyzeSelector(":is(::before)").unknownName, false); // :is() and :where() drop only the member
-  assert.equal(analyzeSelector(":where(:not(:foo))").unknownName, false);
-  assert.equal(analyzeSelector(":is(:foo) :not(:foo)").unknownName, true);
+  // outside G: valid, so never malformed (the parser does not read inside these)
+  for (const s of [":lang(en, fr)", ":is(.a,,.b)", ":is(,.a)", ":is(,)", ":is(.a,)", ":where(.a,)", ":dir(x)", ":is()", ":dir()", ":dir(-)", ":has(,)", ":nth-child(2n+)", ":lang(en,)"]) {
+    assert.equal(classifySelector(s), "functional", s);
+  }
+  // the restricted not production: exactly one allowed simple selector
+  for (const s of [":not(.a)", ":not( #a )", ":not([x])", ':not([x="y"])', ":not(:hover)", ":not(:focus-visible)", ":not(a)", ":not(*)"]) assert.equal(classifySelector(s, { raw: true }), null, s);
+  for (const s of [":not(.a .b)", ":not(.a, .b)", ":not(.a > .b)", ":not(:not(.a))", ":not(&)", ":not(::before)", ":not(:disabled)", ":not(:is(.a))", ":not([x=y])"]) assert.equal(classifySelector(s, { raw: true }), "functional", s);
+  assert.equal(classifySelector(":not"), "functional"); // :not is not a no-argument pseudo-class
+  assert.equal(classifySelector(":focus(x)"), "functional"); // a P member takes no argument
 });
 
 test("grammar modes: & and a trailing combinator", () => {
   const a = (t, o) => analyzeSelector(t, o);
-  for (const [mode, kind, soft] of [["sass", "malformed", false], ["css", "syntax", true], ["less", "syntax", true]]) {
+  for (const [mode, kind] of [["sass", "malformed"], ["css", "syntax"], ["less", "syntax"]]) {
     for (const t of ["&:focus", ".a&", "&&"]) {
       const r = a(t, { head: true, hasParent: false, mode });
       assert.equal(r.kind, kind, mode + t);
-      assert.equal(r.soft, soft, mode + t);
-      assert.equal(r.unmodelled, soft, mode + t);
+      assert.equal(r.unmodelled, true, mode + t);
     }
+    for (const t of [".a&", "&&"]) assert.equal(a(t, { head: true, hasParent: true, mode }).kind, kind, mode + t);
     assert.equal(a("> &", { head: true, hasParent: true, mode }).kind, kind, mode);
     assert.equal(a("&:focus", { head: true, hasParent: true, mode }).kind, null, mode);
+    assert.equal(a("& > a", { head: true, hasParent: true, mode }).kind, null, mode);
+    assert.equal(a("&-x", { head: true, hasParent: true, mode }).kind, "syntax", mode); // valid Sass, but a suffix join is outside G
   }
   assert.equal(a(".a >", { mode: "less" }).kind, "syntax");
-  assert.equal(a(".a >", { mode: "less" }).soft, true);
+  assert.equal(a(".a >", { mode: "less" }).unmodelled, true);
   assert.equal(a(".a > > b", { mode: "less" }).kind, "malformed");
   assert.equal(a(".a >", { mode: "css" }).kind, "malformed");
   assert.equal(a(".a > > b", { mode: "css" }).kind, "malformed");
-  // Dart Sass omits a trailing or doubled combinator member (pinned compiler): valid-but-unsupported, list-safe, unmodelled
+  // Dart Sass omits a trailing or doubled combinator member (pinned compiler): valid-but-unsupported, unmodelled
   for (const t of [".a >", ".a > > b", ".a >> b"]) {
     const r = a(t, { mode: "sass" });
-    assert.deepEqual([r.kind, r.soft, r.unmodelled], ["syntax", true, true], t);
+    assert.deepEqual([r.kind, r.unmodelled], ["syntax", true], t);
   }
-  assert.equal(a(":not(.a) >", { mode: "sass" }).unmodelled, true);
-  // a non-ASCII class name is valid in every engine: unsupported but list-safe
-  for (const mode of ["css", "sass", "less"]) {
-    const r = a(".\u00e9", { mode });
-    assert.deepEqual([r.kind, r.soft, r.hard], ["syntax", true, false], mode);
-  }
-  assert.equal(a(".a:foo &", { head: true, hasParent: false, mode: "css" }).soft, false); // another unlisted form: not list-safe
-  assert.equal(a("ns|a", {}).soft, false);
-  assert.equal(a("ns|a &", { head: true, hasParent: false, mode: "css" }).soft, false); // a hard member beside it
-  assert.equal(a("ns|a &", { head: true, hasParent: false, mode: "css" }).unmodelled, true);
+  // a non-ASCII class name is valid in every engine: outside G, but not a head defect
+  for (const mode of ["css", "sass", "less"]) assert.deepEqual([a(".\u00e9", { mode }).kind, a(".\u00e9", { mode }).unmodelled], ["syntax", false], mode);
 });
 
 test("mutation kills: a head with no parent, and a leading combinator with &", () => {
@@ -200,46 +193,43 @@ test("escapes and placeholders are scanned, never decoded: malformed beats them,
   assert.equal(classifySelector(".a\\:b %ph"), "escape");
 });
 
-test("mutation kills: escape in a type selector, percent after a digit, escaped pseudo name is not an unknown name", () => {
+test("mutation kills: escape in a type selector, percent after a digit, an escaped pseudo name is outside G", () => {
   assert.equal(classifySelector("\\31 x:focus"), "escape");
-  assert.equal(classifySelector("a5%b"), "malformed");
-  assert.equal(classifySelector("50%"), "malformed");
-  assert.equal(analyzeSelector(":\\66 ocus").unknownName, true); // an escaped name is never decoded, so it may name nothing a browser knows
-  assert.equal(analyzeSelector(":foo").unknownName, true);
+  assert.equal(classifySelector("a5%b"), "placeholder");
+  assert.equal(classifySelector("50%"), "syntax"); // a keyframe selector: outside G, not malformed
+  assert.equal(classifySelector(":\\66 ocus"), "escape"); // an escaped name is never decoded
+  assert.equal(classifySelector(":foo"), "functional");
 });
 
-test("WPT-driven: forgiving lists drop a member that does not parse; attribute namespaces; :has in :has; one compound in :host()", () => {
+test("WPT-driven: the parser does not read inside functional arguments; only a defect outside them is malformed", () => {
   const css = (t) => analyzeSelector(t, { mode: "css" });
-  // :is() and :where() drop an unparseable member, however it fails; a defect outside the forgiving list stays malformed
-  for (const t of [":is(.a, 123)", ":where(.a, [x=])", ":has(:is(.a, 123))", ":is(.a, :is(1, .b)) x", ":is(.a, :not())"]) assert.equal(css(t).kind, "functional", t);
-  for (const t of [":is(.a, 123) >", ":is(.a, 123) [x=", ":not(.a, 123)", ":has(.a, 123)"]) assert.equal(css(t).kind, "malformed", t);
+  for (const t of [":is(.a, 123)", ":where(.a, [x=])", ":has(:is(.a, 123))", ":is(.a, :is(1, .b)) x", ":is(.a, :not())", ":has(.a, 123)", ".a:has(.b:has(.c))", ":host(:not(.a .b))", ":host-context(.a .b)", ":not(.a, 123)"]) {
+    assert.equal(css(t).kind, "functional", t);
+  }
+  for (const t of [":is(.a, 123) >", ":is(.a, 123) [x="]) assert.equal(css(t).kind, "malformed", t);
   // an attribute block swallows parentheses, so this `)` closes nothing
   assert.equal(css(":is(# C4[x=)").kind, "malformed");
-  // an attribute namespace prefix is valid syntax the detector does not decide, and a browser rejects an undeclared one: the list is undecided
-  for (const t of ["[*|att]", "[|att]", "[ns|att]"]) assert.deepEqual([css(t).kind, css(t).hard], ["syntax", true], t);
-  assert.equal(css("[a|=b]").kind, null);
-  // :has() inside :has() and a complex selector in :host() make the whole list invalid
-  for (const t of [".a:has(.b:has(.c))", ":host(:not(.a .b))", ":host(.a > .b)"]) assert.equal(css(t).unknownName, true, t);
-  for (const t of [".a:has(.b)", ":host(:is(.a .b))", ":host(:not(.a))"]) assert.equal(css(t).unknownName, false, t);
+  // an attribute namespace prefix or operator is valid syntax outside G
+  for (const t of ["[*|att]", "[|att]", "[ns|att]", "[a|=b]", "[a~=b]", "[a=b]", '[a="b" i]']) assert.equal(css(t).kind, "syntax", t);
+  // N1: a nested or unterminated `[` inside :is()/:where() cannot make the group look closed - the parser never reads inside it
+  for (const t of [":is([x][[x])", ":is([x=[y])", ":where([x][[x])", ":is([[x])"]) assert.equal(css(t).kind, "functional", t);
 });
 
-test("mutation kills (Q3-Q19): recursive repair keeps evidence, quotes in arguments, has-in-has under :is, host-context, doubled combinators in arguments", () => {
+test("mutation kills: quotes in arguments, doubled combinators in arguments, escaped parent suffix", () => {
   const css = (t) => analyzeSelector(t, { mode: "css" });
-  // the repair is recursive: the kept member keeps its own kind (an escape), where dropping the whole member would read as plain functional
-  assert.equal(css(":is(:is(1, .a\\:b))").kind, "escape");
   // a quoted `)` inside an unmodelled function argument does not close the :is() list
   assert.equal(css(':is(:foo(")"), 123) x').kind, "functional");
   assert.equal(css(':is(:foo(")"), 123) >').kind, "malformed");
-  // :has() inside :has() is only dropped, not list-invalidating, when it sits in a forgiving list
-  assert.equal(css(":is(:has(:has(.a)))").unknownName, false);
-  assert.equal(css(":has(:has(.a))").unknownName, true);
-  // :host-context() takes one compound, like :host()
-  assert.equal(css(":host-context(.a .b)").unknownName, true);
-  assert.equal(css(":host-context(.a)").unknownName, false);
-  // a doubled combinator inside a function argument is malformed in every grammar (Dart Sass omits only a whole top-level member)
-  for (const mode of ["css", "sass", "less"]) assert.equal(analyzeSelector(":not(.a > > b)", { mode }).kind, "malformed", mode);
+  // a doubled combinator inside a function argument is not read (outside G): never decided
+  for (const mode of ["css", "sass", "less"]) assert.equal(analyzeSelector(":not(.a > > b)", { mode }).kind, "functional", mode);
   // an escaped suffix of the parent reference is never decoded: valid, not decided
   assert.equal(analyzeSelector("&\\:x", { head: true, hasParent: true, mode: "sass" }).kind, "escape");
-  // a valid non-ASCII type, class and id name is list-safe
-  for (const t of ["é", ".é", "#é", "a.é"]) assert.deepEqual([css(t).soft, css(t).hard], [true, false], t);
+  // a valid non-ASCII type, class and id name is outside G
+  for (const t of ["\u00e9", ".\u00e9", "#\u00e9", "a.\u00e9"]) assert.equal(css(t).kind, "syntax", t);
+});
+
+test("N1-N3 at the unit level: Dart Sass rejection is modelled for the pinned forms only", () => {
+  for (const t of [":is(,)", ":where()", ":where(.a,)", ":is(.a, 123)"]) assert.equal(analyzeSelector(t, { mode: "sass" }).compilerRejected, true, t);
+  for (const t of [":is(.a)", ":where(.a, .b)", ":is(:dir(1))"]) assert.notEqual(analyzeSelector(t, { mode: "sass" }).compilerRejected, true, t);
+  for (const t of [":is(,)", ":where()"]) assert.notEqual(analyzeSelector(t, { mode: "css" }).compilerRejected, true, t);
 });

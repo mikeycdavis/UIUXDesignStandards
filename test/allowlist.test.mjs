@@ -169,5 +169,6 @@ test("the bound is a rule of its own and wins the precedence", async () => {
   await undecided(`:focus, .${long}`, REASON.bound);
   await undecided(`.${long}:focus`, REASON.bound);
   // the head reaches exactly 4,096 UTF-8 bytes and is still read
-  await decided(`.${"a".repeat(4096 - 7)}:focus`);
+  const exact = await audit(`.${"a".repeat(4096 - 7)}:focus{ outline: none; }\n`, "f.css");
+  assert.equal(exact.findings.length, 1);
 });

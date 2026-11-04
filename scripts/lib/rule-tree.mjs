@@ -256,7 +256,7 @@ function branchReasons(composed, resolvedHead, rawHead, parentCount, parentReaso
     if (shape.kind === "malformed" || shape.kind === "bound") return shape.kind;
     // a parent reference CSS or Less allows where Sass does not (`&&`, `.a&`, a top-level `&`) cannot be spliced as text: the
     // composed selector would be glued together wrongly, so the branch is valid but not decided, for this rule and what is nested in it
-    return shape.unmodelled ? (shape.hard ? "hardsyntax" : "syntax") : null; // hardsyntax: the member is also one a browser rejects
+    return shape.unmodelled ? "syntax" : null;
   });
   if (composed.length === ranges.length * parentCount) {
     return composed.map((_, k) => {

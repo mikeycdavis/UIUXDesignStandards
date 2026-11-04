@@ -576,15 +576,16 @@ test("ST-07: a focus pseudo inside a negation does not select focused elements",
     // the :focus parent of the first form is itself an examined focus rule
     if (!css.startsWith(":focus {")) assert.equal(r.examined, false, css);
   }
-  // a double negation, or a negation other than :not(:focus-visible), is off the closed list: unexaminable
-  for (const css of [
-    ":not(:not(:focus)) { outline: none; }\n",
-    ":focus:not(.disabled) { outline: none; }\n",
-    ".a:not(.b):focus { outline: none; }\n",
-  ]) {
+  // a double negation is outside G (the `not` production holds exactly one simple selector): unexaminable
+  for (const css of [":not(:not(:focus)) { outline: none; }\n"]) {
     const r = await focusAuditFor(css);
     assert.deepEqual(r.rules, [], css);
     assert.equal(r.unexaminable.length >= 1, true, css);
+  }
+  // Rule L / D3 (2026-11-04): `:not(` + one allowed simple selector is in G, so these are decided (was: unexaminable)
+  for (const css of [":focus:not(.disabled) { outline: none; }\n", ".a:not(.b):focus { outline: none; }\n"]) {
+    const r = await focusAuditFor(css);
+    assert.deepEqual(r.rules, [FOCUS_RULE], css);
   }
 });
 
@@ -887,9 +888,10 @@ test("ST-07: an unknown span after the focus pseudo-class can supply the exempti
   const later = await focusAuditFor(":focus .#{$p} { outline: none; }\n");
   assert.deepEqual(later.rules.filter((x) => x === FOCUS_RULE), []);
   assert.equal(later.unexaminable.length, 1);
+  // Rule L (2026-11-04): an unknowable member undecides the whole rule (was: the readable focus branch decided)
   assert.deepEqual(
     (await focusAuditFor(":focus, .#{$p} { outline: none; }\n")).rules.filter((x) => x === FOCUS_RULE),
-    [FOCUS_RULE],
+    [],
   );
 });
 
@@ -989,10 +991,16 @@ const DECIDED_FORMS = [
 ];
 
 test("closed list: a focus pseudo-class on an ancestor compound is not a focus rule", async () => {
-  for (const css of [".a:focus::before { outline: none; }\n", ":focus { &::after { outline: none; } }\n", ":focus:before { outline: none; }\n", ".button:focus .icon { outline: none; }\n", ".button:focus { .icon { outline: none; } }\n", ":focus-within > .x { outline: none; }\n"]) {
+  for (const css of [".button:focus .icon { outline: none; }\n", ".button:focus { .icon { outline: none; } }\n", ":focus-within > .x { outline: none; }\n"]) {
     const r = await focusAuditFor(css);
     assert.deepEqual(r.rules.filter((x) => x === FOCUS_RULE), [], css);
     assert.deepEqual(r.unexaminable, [], css);
+  }
+  // a pseudo-element is outside G (Rule L, 2026-11-04): unexaminable, never a finding (was: silently not a focus rule)
+  for (const css of [".a:focus::before { outline: none; }\n", ":focus { &::after { outline: none; } }\n", ":focus:before { outline: none; }\n"]) {
+    const r = await focusAuditFor(css);
+    assert.deepEqual(r.rules.filter((x) => x === FOCUS_RULE), [], css);
+    assert.equal(r.unexaminable.length >= 1, true, css);
   }
 });
 
@@ -1009,8 +1017,6 @@ const OFF_LIST_FORMS = [
   // [css, reason] - selectors
   [":is(:focus) { outline: none; }\n", REASON.selector],
   [":where(:focus) { outline: none; }\n", REASON.selector],
-  [":not(:focus) { outline: none; }\n", REASON.selector],
-  [":focus:not(.disabled) { outline: none; }\n", REASON.selector],
   [":focus:not(:focus-visible, .disabled) { outline: none; }\n", REASON.selector],
   [".p:has(:focus) { outline: none; }\n", REASON.selector],
   [":host(:focus) { outline: none; }\n", REASON.selector],
@@ -1167,7 +1173,7 @@ test("closed list: deny by default - a generated off-list selector or body is ne
   const selectors = [];
   for (const wrap of [":is(", ":where(", ":not(", ":has(", ":host(", ":nth-child(2 of ", ":matches("]) {
     for (const inner of [":focus", ":focus-visible", ".a:focus", ":focus, .b"]) {
-      if (wrap === ":not(" && inner === ":focus-visible") continue; // the decided exemption form
+      if (wrap === ":not(" && (inner === ":focus-visible" || inner === ":focus")) continue; // decided forms: the exemption, and a negated focus (not a focus rule)
       selectors.push(wrap + inner + ")");
     }
   }
@@ -1421,8 +1427,14 @@ test("closed list: a comment inside a selector head is off the list; one before 
     assert.equal(r.unexaminable.length >= 1, true, css);
     assert.match(r.unexaminable[0].reason, /comment inside the selector/, css);
   }
-  // the comment belongs to ONE branch: a decided focus branch beside it still decides
-  for (const css of [":focus, .x/**/.y { outline: none; }\n", ":focus,/* c */.a { outline: none; }\n", ".a, .b { :focus, .x#{$s} { outline: none; } }\n", ".a, .b { :focus, .x/**/.y { outline: none; } }\n"]) {
+  // Rule L (2026-11-04): a member with an inner comment or interpolation undecides the whole rule (was: the decided branch beside it decided)
+  for (const css of [":focus, .x/**/.y { outline: none; }\n", ".a, .b { :focus, .x#{$s} { outline: none; } }\n", ".a, .b { :focus, .x/**/.y { outline: none; } }\n"]) {
+    const r = await focusAuditFor(css);
+    assert.equal(r.rules.filter((x) => x === FOCUS_RULE).length, 0, css);
+    assert.equal(r.unexaminable.length >= 1, true, css);
+  }
+  // a comment BEFORE a member is not inside it
+  for (const css of [":focus,/* c */.a { outline: none; }\n"]) {
     const r = await focusAuditFor(css);
     assert.equal(r.rules.filter((x) => x === FOCUS_RULE).length >= 1, true, css);
   }
@@ -1487,9 +1499,11 @@ test("closed list: malformed selector syntax is not decided as a focus rule", as
     const r = await focusAuditFor(css);
     assert.deepEqual(r.rules.filter((x) => x === FOCUS_RULE), [], css);
   }
+  // `[data-x=y]` (an unquoted value) is outside G: unexaminable, no finding (was: decided)
   for (const css of [":focus > .a:hover { outline: none; }\n", "a[href]:focus[data-x=y] { outline: none; }\n", "ul > li + li ~ a:focus { outline: none; }\n", "*:focus { outline: none; }\n"]) {
-    assert.deepEqual((await focusAuditFor(css)).rules.filter((x) => x === FOCUS_RULE).length, css.startsWith(":focus >") ? 0 : 1, css);
+    assert.deepEqual((await focusAuditFor(css)).rules.filter((x) => x === FOCUS_RULE).length, css.startsWith(":focus >") || css.includes("data-x=y") ? 0 : 1, css);
   }
+  assert.deepEqual((await focusAuditFor('a[href]:focus[data-x="y"] { outline: none; }\n')).rules.filter((x) => x === FOCUS_RULE).length, 1);
 });
 
 test("closed list: Less @{...} interpolation is never read", async () => {
@@ -1542,7 +1556,9 @@ test("closed list: dialects and the parent selector - interpolation only in scss
   }
   // the same interpolation in a Sass file is read
   assert.deepEqual((await focusAuditFor(":focus { outline: #{none}; }\n", "f.scss")).rules.filter((x) => x === FOCUS_RULE), [FOCUS_RULE]);
-  assert.deepEqual((await focusAuditFor(".x { &-y:focus, &.z:focus { outline: none; } }\n", "f.scss")).rules.filter((x) => x === FOCUS_RULE).length, 1);
+  // `&-y` (a suffix join) is outside G: the whole rule is unexaminable (was: `&.z:focus` decided beside it)
+  assert.deepEqual((await focusAuditFor(".x { &-y:focus, &.z:focus { outline: none; } }\n", "f.scss")).rules.filter((x) => x === FOCUS_RULE).length, 0);
+  assert.deepEqual((await focusAuditFor(".x { &.y:focus, &.z:focus { outline: none; } }\n", "f.scss")).rules.filter((x) => x === FOCUS_RULE).length, 1);
 });
 
 test("closed list: a data: URL holds a semicolon; an unknown pseudo-class leaves its whole list undecided", async () => {
@@ -1559,8 +1575,8 @@ test("closed list: a data: URL holds a semicolon; an unknown pseudo-class leaves
     assert.deepEqual(x.rules.filter((y) => y === FOCUS_RULE), [], css);
     assert.equal(x.unexaminable.length >= 1, true, css);
   }
-  // known functional members do not make the list uncertain
-  assert.deepEqual((await focusAuditFor(":focus, :is(:focus) { outline: none; }\n")).rules.filter((y) => y === FOCUS_RULE), [FOCUS_RULE]);
+  // Rule L (2026-11-04): a functional member outside G undecides the whole rule too (was: `:is(:focus)` left the list certain)
+  assert.deepEqual((await focusAuditFor(":focus, :is(:focus) { outline: none; }\n")).rules.filter((y) => y === FOCUS_RULE), []);
 });
 
 test("closed list: @scope contents and malformed functional pseudo-classes are not decided", async () => {
@@ -1576,17 +1592,18 @@ test("closed list: @scope contents and malformed functional pseudo-classes are n
     const r = await focusAuditFor(css);
     assert.deepEqual(r.rules.filter((x) => x === FOCUS_RULE), [], css);
   }
-  assert.deepEqual((await focusAuditFor(":focus, :nth-child(2n+1 of .a) { outline: none; }\n")).rules.filter((x) => x === FOCUS_RULE), [FOCUS_RULE]);
+  // Rule L (2026-11-04): `:nth-child()` is outside G (was: a valid `of` list left the list certain)
+  assert.deepEqual((await focusAuditFor(":focus, :nth-child(2n+1 of .a) { outline: none; }\n")).rules.filter((x) => x === FOCUS_RULE), []);
 });
 
-test("closed list: a decided branch is not hidden by an off-list branch beside it", async () => {
+test("closed list (Rule L): an off-list member beside a decided branch undecides the whole rule", async () => {
   for (const css of [
     ":focus, :is(:focus) { outline: none; }\n",
     ":focus, .#{$p} { outline: none; }\n",
     ":focus, %silent { outline: none; }\n",
   ]) {
     const r = await focusAuditFor(css);
-    assert.deepEqual(r.rules.filter((x) => x === FOCUS_RULE), [FOCUS_RULE], css);
+    assert.deepEqual(r.rules.filter((x) => x === FOCUS_RULE), [], css);
     assert.equal(r.unexaminable.length >= 1, true, css);
   }
 });
@@ -1697,7 +1714,7 @@ test("pilot P2: a known functional pseudo-class with an invalid argument leaves 
   }
 });
 
-test("pilot P2 controls: a valid functional argument keeps the list valid and the decided branch decides", async () => {
+test("pilot P2 controls (Rule L): a valid functional member outside G undecides the whole rule; it is not malformed", async () => {
   for (const css of [
     ":focus, :dir(ltr) { outline: none; }\n",
     ":focus, :dir(RTL) { outline: none; }\n",
@@ -1710,8 +1727,8 @@ test("pilot P2 controls: a valid functional argument keeps the list valid and th
     ":focus, :where(#x) { outline: none; }\n",
   ]) {
     const r = await focusAuditFor(css);
-    assert.deepEqual(r.rules.filter((x) => x === FOCUS_RULE), [FOCUS_RULE], css);
-    assert.equal(r.unexaminable.length >= 1, true, css); // the functional branch itself stays off the list
+    assert.deepEqual(r.rules.filter((x) => x === FOCUS_RULE), [], css);
+    assert.equal(r.unexaminable.length >= 1, true, css); // the rule is recorded as unexaminable
   }
 });
 
@@ -1762,9 +1779,9 @@ test("pilot adversarial: nested, interpolated and wrapped forms of the two fixes
     assert.equal(r.examined, false, css);
     assert.equal(r.unexaminable.length >= 1, true, css);
   }
-  // :is() is a forgiving list: it drops the member `:dir(1)` that does not parse (WPT css/selectors/parsing), so the decided sibling decides
+  // `:is()` is outside G (D4): the parser does not read inside it, so the decided sibling does not decide
   const forgivingDrop = await focusAuditFor(":focus, :is(:dir(1)) { outline: none; }\n");
-  assert.deepEqual(forgivingDrop.rules.filter((x) => x === FOCUS_RULE), [FOCUS_RULE]);
+  assert.deepEqual(forgivingDrop.rules.filter((x) => x === FOCUS_RULE), []);
   // a paint-affecting declaration on a rule that is NOT an ancestor is not inherited: the nested rule is still decided
   const unrelated = await focusAuditFor(".a { opacity: 0; }\n.b:focus { outline: none; box-shadow: 0 0 2px red; }\n");
   assert.deepEqual(unrelated.rules.filter((x) => x === FOCUS_RULE), []);
@@ -1783,22 +1800,26 @@ test("pilot P2 round 2: a nested property block makes the owning rule undecided,
     assert.equal(r.examined, false, css);
   }
   // controls: the same flat removal with no nested block, and a valid `of` list beside a plain focus branch
-  for (const css of [":focus { outline: none; }\n", ":focus, :nth-child(2 of .a, .b) { outline: none; }\n"]) {
+  for (const css of [":focus { outline: none; }\n"]) {
     assert.deepEqual((await focusAuditFor(css)).rules.filter((x) => x === FOCUS_RULE), [FOCUS_RULE], css);
   }
+  // `:nth-child()` is outside G: a valid `of` list no longer leaves the plain branch decided
+  assert.deepEqual((await focusAuditFor(":focus, :nth-child(2 of .a, .b) { outline: none; }\n")).rules.filter((x) => x === FOCUS_RULE), []);
 });
 
 test("pilot final repair: pseudo names are found on attribute-masked text, arguments are validated unmasked", async () => {
   // a valid list holding an attribute selector inside a functional pseudo-class still establishes the :focus finding
   for (const css of [
     ":focus, :not([disabled]) { outline: none; }\n",
-    ":focus, :nth-child(2 of [data-x]) { outline: none; }\n",
     ":focus, :not([a=\")\"]) { outline: none; }\n",
-    ":focus, :is([a], .b) { outline: none; }\n",
     ":focus, :not([a=\"(\"]) { outline: none; }\n", // a paren inside an attribute value is not a paren
     ":focus, [data-x=\":bogus\"] { outline: none; }\n", // a colon inside an attribute value is not a pseudo name
   ]) {
     assert.deepEqual((await focusAuditFor(css)).rules.filter((x) => x === FOCUS_RULE), [FOCUS_RULE], css);
+  }
+  // `:nth-child()` and `:is()` are outside G: valid, so not malformed, but the whole rule is unexaminable (Rule L)
+  for (const css of [":focus, :nth-child(2 of [data-x]) { outline: none; }\n", ":focus, :is([a], .b) { outline: none; }\n"]) {
+    assert.deepEqual((await focusAuditFor(css)).rules.filter((x) => x === FOCUS_RULE), [], css);
   }
   // an invalid member next to an attribute selector still invalidates the whole list: unexaminable, no finding
   for (const css of [

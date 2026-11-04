@@ -631,7 +631,7 @@ function isFocusSelector(selector) {
   const subject = compounds.length > 0 ? compounds[compounds.length - 1] : selector;
   // a pseudo-element subject (`:focus::before`) is not the focused element: its outline starts as none
   if (/::|:(before|after|first-line|first-letter)(?![A-Za-z-])/i.test(subject)) return false;
-  return FOCUS_SELECTOR.test(subject.replace(/:not\(\s*:focus-visible\s*\)/gi, ""));
+  return FOCUS_SELECTOR.test(subject.replace(/:not\([^()]*\)/gi, ""));
 }
 
 /** Compound selectors of a selector: split on combinators and commas outside parentheses. */
@@ -1341,30 +1341,18 @@ export const DETECTORS = [
           note(badShape.indexOf(":") === -1 ? UNEXAMINABLE_REASONS.declarationForm : UNEXAMINABLE_REASONS.propertyName);
           continue;
         }
-        // An interpolation in a selector head is off the list even when its value is readable (resolving it at
-        // the span's length pads it with spaces that would read as a combinator), and so is a comment inside
-        // one (the structure view pads that too). The reason is tracked per composed branch (node.reasons), so
-        // a decided branch still decides beside an off-list one.
-        // (a malformed member invalidates the WHOLE list: the browser discards the rule)
-        // (a branch whose head holds an interpolation or comment is padding-damaged and already off the list on its own)
+        // Rule L (docs/integration-contract.md section 4.1): the rule is decided only if EVERY member of its emitted list is in the
+        // closed grammar G. The reason is tracked per composed branch (node.reasons carries what the head itself says: bound, comment,
+        // interpolation, malformed, syntax); one off-list member undecides the whole rule, so no sibling establishes a finding.
         const analysis = node.composed.map((selector) => analyzeSelector(selector, { depthUsed: node.depth, mode }));
-        // a branch whose head holds an interpolation or comment is padding-damaged and judged on its own
         const listMalformed = analysis.some((a, k) => (node.reasons[k] ?? a.kind) === "malformed");
-        // (unlisted syntax - a pseudo-element out of place, a namespace, a non-ASCII name - is discarded by a browser too)
-        // (native CSS has no interpolation, placeholder or comment-as-padding: a stylesheet that holds one is discarded whole by a browser)
-        const cssOnly = (a, k) => mode === "css" && (node.reasons[k] === "comment" || node.reasons[k] === "interpolation" || a.kind === "interpolation" || a.kind === "placeholder");
+        const listBound = analysis.some((a, k) => node.reasons[k] === "bound" || a.kind === "bound");
         // (`@at-root` is Sass: native CSS discards the whole block, so a rule under one is not read there)
         const underAtRoot = mode === "css" && (node.atRule === "at-root" || (function () { for (let p = node.parent; p; p = p.parent) if (p.atRule === "at-root") return true; return false; })());
-        const listUnknown = underAtRoot || analysis.some((a, k) => a.unknownName || cssOnly(a, k) || node.reasons[k] === "hardsyntax" || (a.hard && (!node.reasons[k] || node.reasons[k] === "syntax")));
-        // the precedence: parserBound, selectorMalformed, then a value that is unknowable (comment, interpolation), then
-        // a form that is valid but not decided
-        const listBound = analysis.some((a, k) => node.reasons[k] === "bound" || a.kind === "bound");
-        const reasonOf = (b, k) => {
-          const written = node.reasons[k]; // what the head itself says: bound, comment, interpolation, malformed
-          const own = written === "bound" ? "bound" : analysis[k].kind;
-          // a member beyond the size, depth or branch bound is not read, so no sibling of its list may decide either
-          if (own === "bound" || listBound) return UNEXAMINABLE_REASONS.parserBound;
-          // an invalid member makes the browser discard the WHOLE list, so every branch is undecided
+        const reasonOf = (k) => {
+          const written = node.reasons[k];
+          const own = analysis[k].kind;
+          if (written === "bound" || own === "bound" || listBound) return UNEXAMINABLE_REASONS.parserBound;
           if (written === "malformed" || listMalformed) return UNEXAMINABLE_REASONS.selectorMalformed;
           if (analysis.some((a) => a.compilerRejected)) return UNEXAMINABLE_REASONS.compilerRejected;
           if (written === "comment") return UNEXAMINABLE_REASONS.selectorComment;
@@ -1372,17 +1360,14 @@ export const DETECTORS = [
           if (own === "escape") return UNEXAMINABLE_REASONS.selectorEscape;
           if (own === "placeholder") return UNEXAMINABLE_REASONS.selectorPlaceholder;
           if (own === "functional") return UNEXAMINABLE_REASONS.selectorFunctional;
-          if (own === "syntax" || written === "syntax") return UNEXAMINABLE_REASONS.selectorSyntax;
-          // a branch that is itself decided is still undecided beside a member the grammar does not list
-          return listUnknown ? UNEXAMINABLE_REASONS.selectorSyntax : null;
+          if (own === "syntax" || written === "syntax" || written === "hardsyntax") return UNEXAMINABLE_REASONS.selectorSyntax;
+          // native CSS discards a stylesheet that holds an interpolation, placeholder or comment between selector parts
+          return null;
         };
-        const focusBranches = node.composed
-          .map((selector, k) => ({ selector, reason: reasonOf(selector, k) }))
-          .filter((b) => mayBeFocusRule(b.selector));
-        const offList = focusBranches.map((b) => b.reason).filter((reason) => reason !== null);
-        const plainFocus = focusBranches
-          .filter((b) => b.reason === null && isFocusSelector(b.selector))
-          .map((b) => b.selector);
+        const branchReasons = node.composed.map((_, k) => reasonOf(k));
+        const listReason = branchReasons.find((r) => r !== null) ?? (underAtRoot ? UNEXAMINABLE_REASONS.selectorSyntax : null);
+        const offList = listReason === null ? [] : [listReason];
+        const plainFocus = listReason === null ? node.composed.filter((selector) => mayBeFocusRule(selector) && isFocusSelector(selector)) : [];
         // a selector whose subject is not focused and that has no off-list branch is not a focus rule at all:
         // nothing about its declarations can matter
         if (plainFocus.length === 0 && offList.length === 0) continue;
