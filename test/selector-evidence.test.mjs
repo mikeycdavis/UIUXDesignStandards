@@ -144,6 +144,10 @@ test("Dart Sass rejects a file with an empty or non-selector :is()/:where() memb
     // the same source in CSS or Less is not Sass: the decided sibling decides
     assert.equal((await audit(`:focus, .b${arg} { outline: none; }\n`, "f.css")).findings.length, 1, arg);
   }
+  // only Sass fails to compile on a malformed selector here: the same malformed rule in .css or .less leaves a decided rule elsewhere alone
+  for (const file of ["f.css", "f.less"]) assert.equal((await audit("[x= { color: red; }\n.c:focus { outline: none; }\n", file)).findings.length, 1, file);
+  // a nested forgiving list is read too (Dart Sass rejects both)
+  for (const nested of [":is(:is(.a,))", ":is(.a, :where(,))"]) await undecided(`:focus, ${nested} { outline: none; }\n`, REASONS.compilerRejected, "f.scss");
   // a keyframe selector (`50%`) is not a rejected member, and a decided rule in a file that compiles still decides
   assert.equal((await audit("@keyframes k { 50% { color: red; } }\n:focus { outline: none; }\n", "f.scss")).findings.length, 1);
 });

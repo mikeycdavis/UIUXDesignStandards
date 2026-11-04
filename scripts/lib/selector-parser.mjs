@@ -132,7 +132,6 @@ function forgivingRejected(text, options) {
       const member = inner.slice(a, b);
       if (!/^\s*[A-Za-z_\-.#:*&%\[\\>+~|\u0080-\uffff]/.test(member) || forgivingRejected(member, options)) return true;
     }
-    if (inner.trim() === "") return true;
     i = argEnd + 1;
   }
 }
