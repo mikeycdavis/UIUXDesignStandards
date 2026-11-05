@@ -122,6 +122,8 @@ test("file-type routing: only .scss and .sass interpret @at-root; an unknown ext
   assert.equal(grammarModeOf(".css"), "css");
   assert.equal(grammarModeOf(".styl"), "css");
   assert.equal(grammarModeOf(".__proto__"), "css");
+  // keys of Object.prototype must not reach the table
+  for (const key of ["constructor", "__proto__", "toString", "hasOwnProperty", "valueOf"]) assert.equal(grammarModeOf(key), "css", key);
 });
 
 // ----------------------------------------------------------------------------------------------- whitespace
@@ -382,6 +384,7 @@ test("structure view alone: a blanked value is two or more SPACES and nothing el
   const not = (arg, raw) => analyzeSelector(`:focus:not(${arg})`, { raw, mode: "css" }).kind;
   assert.equal(not("[a=  ]", false), null);
   assert.notEqual(not("[a=\t\t]", false), null);
+  assert.notEqual(not("[a= ]", false), null); // one space is not a blanked value
   assert.notEqual(not("[a=  ]", true), null); // source text never holds a blanked value
   assert.equal(not(' [a="b"] ', true), null);
   assert.notEqual(not('[ a="b"]', true), null);
