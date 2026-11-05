@@ -351,3 +351,38 @@ test("the selector boundary files hold no Unicode-aware whitespace, case or norm
     });
   }
 });
+
+// ----------------------------------------------------------------------------------------------- each view is checked on its own
+// The head is read twice: as source text (raw) and as the structure view, where a quoted value is blanked to spaces. A decision needs
+// both to agree, so a defect in one predicate can hide behind the other. These tests exercise each view alone.
+test("identifier predicate over the whole ASCII table", () => {
+  for (let u = 0; u < 0x80; u++) {
+    const c = String.fromCharCode(u);
+    assert.equal(isIdent(c), /^[A-Za-z_]$/.test(c), `isIdent(U+${u.toString(16)})`);
+    assert.equal(isIdent("a" + c), /^[A-Za-z0-9_-]$/.test(c), `isIdent("a"+U+${u.toString(16)})`);
+  }
+});
+
+test("source view alone: only [ident] and [ident=quoted] with matching quotes and value characters are inside G", () => {
+  const kind = (body) => analyzeSelector(`[${body}]`, { raw: true, mode: "css" }).kind;
+  for (const ok of ["a", "_x", 'a="b"', "a='b'", 'a=""', 'a="x y"', 'a="~"', 'a=" "']) assert.equal(kind(ok), null, ok);
+  const bad = [' a="b"', '\ta="b"', '\na="b"', 'a ="b"', 'a= "b"', 'a = "b"', 'a="b" ', 'a="x"y"', `a='x"y'`, `a="x'y"`, "a=b", "a~=b", " a", "a ", "a ", " a", 'a="é"', 'a="x\\y"'];
+  for (const code of [0x00, 0x01, 0x09, 0x0a, 0x0c, 0x0d, 0x1f, 0x7f, 0xa0, 0x2003]) bad.push(`a="x${String.fromCharCode(code)}y"`);
+  for (const b of bad) assert.notEqual(kind(b), null, show(b));
+});
+
+test("structure view alone: a blanked value is two or more SPACES and nothing else", () => {
+  const kind = (body) => analyzeSelector(`[${body}]`, { raw: false, mode: "css" }).kind;
+  assert.equal(kind("a=  "), null);
+  assert.equal(kind("a=     "), null);
+  for (const bad of ["a=\t\t", "a=\n\n", "a=\r\r", "a=\f\f", "a=  ", "a= \t", "a=\t ", " a=  ", "a =  ", "a\t=  ", "é=  "]) assert.notEqual(kind(bad), null, show(bad));
+  // one space is `[a= ]`: an empty value, which is malformed, not a blanked value
+  assert.equal(kind("a= "), "malformed");
+  // the same views under :not()
+  const not = (arg, raw) => analyzeSelector(`:focus:not(${arg})`, { raw, mode: "css" }).kind;
+  assert.equal(not("[a=  ]", false), null);
+  assert.notEqual(not("[a=\t\t]", false), null);
+  assert.notEqual(not("[a=  ]", true), null); // source text never holds a blanked value
+  assert.equal(not(' [a="b"] ', true), null);
+  assert.notEqual(not('[ a="b"]', true), null);
+});
