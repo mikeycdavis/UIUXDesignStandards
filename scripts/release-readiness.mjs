@@ -124,6 +124,42 @@ function run(root, args, { env = {} } = {}) {
   return { code: result.status, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
 }
 
+/**
+ * `run`, with a cap. A child that outlives `timeoutMs` is killed and the result says which child it
+ * was and how long it was given, so a stall names itself instead of looking like a silent hang.
+ */
+export function runCapped(root, args, { env = {}, timeoutMs, label = args.join(" ") } = {}) {
+  const childEnv = { ...process.env, ...env };
+  delete childEnv.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", env: childEnv, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 256 * 1024 * 1024 });
+  const out = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+  const timedOut = result.error?.code === "ETIMEDOUT";
+  return {
+    code: result.status,
+    timedOut,
+    out: timedOut ? `${out}\n[release-readiness] ${label} did not finish within ${timeoutMs} ms and was killed.` : out,
+  };
+}
+
+/**
+ * Read a `node --test` summary. BOTH reporter spellings (`ℹ tests N` and `# tests N`), and the
+ * CANCELLED count as well as the failed count: node reports a test that timed out or was aborted as
+ * cancelled, not failed, and exits 1, so a reader of `fail` alone sees "exit 1, 0 failures".
+ * A summary that does not state `cancelled` is not read as zero.
+ */
+export function summarizeSuiteOutput(out, code) {
+  const count = (name) => Number(out.match(new RegExp(`^(?:ℹ|#) ${name} (\\d+)`, "m"))?.[1] ?? NaN);
+  const ran = count("tests");
+  if (!Number.isFinite(ran)) return { ran: null, detail: "the suite produced no test summary, so nothing was measured" };
+  const failed = count("fail");
+  const cancelled = count("cancelled");
+  if (!Number.isFinite(failed) || !Number.isFinite(cancelled)) {
+    return { ran: null, detail: "the suite summary did not state its fail and cancelled counts, so nothing was measured" };
+  }
+  const falsifiers = (out.match(/every architectural falsifier is caught/g) ?? []).length;
+  return { code, ran, failed, cancelled, falsifiers };
+}
+
 // --- The snapshot projection ---------------------------------------------------------------------
 
 /**
@@ -314,7 +350,15 @@ export async function assess(root = ROOT, { runSuite = defaultSuiteRunner } = {}
     add("tests.suite-is-green-and-non-empty", "The full suite, falsifiers included, runs and passes.", NOT_EVALUATED, suite.detail ?? "the suite was not run");
   } else {
     const wrong = [];
-    if (suite.code !== 0) wrong.push(`the suite exited ${suite.code} with ${suite.failed} failure(s)`);
+    const cancelled = suite.cancelled ?? 0;
+    if (suite.code !== 0) {
+      wrong.push(
+        suite.failed === 0 && cancelled === 0
+          ? `the suite exited ${suite.code} with no counted failure or cancellation, so the cause is not in its summary`
+          : `the suite exited ${suite.code} with ${suite.failed} failure(s) and ${cancelled} cancelled`,
+      );
+    }
+    if (cancelled > 0) wrong.push(`${cancelled} cancelled test(s): a test that timed out or was aborted did not pass`);
     if (suite.ran < 100) wrong.push(`only ${suite.ran} tests ran`);
     if (suite.falsifiers === 0) wrong.push("no falsifier ran, so nothing established that the suite can fail");
     add("tests.suite-is-green-and-non-empty", "The full suite, falsifiers included, runs and passes.", wrong.length === 0 ? SATISFIED : FAILED, wrong.length === 0 ? `${suite.ran} tests, 0 failures` : wrong.join("; "));
@@ -478,17 +522,11 @@ function defaultSuiteRunner(root) {
   // than a pass, which is the framework behaving correctly and is still a gate establishing nothing.
   const files = readdirSync(path.join(root, "test")).filter((f) => f.endsWith(".test.mjs")).sort().map((f) => `test/${f}`);
   if (files.length === 0) return { ran: null, detail: "no test files were found, so nothing was measured" };
-  const result = run(root, ["--test", ...files]);
-  // BOTH REPORTER SPELLINGS. Node 20 defaults a non-TTY run to `tap` and prints `# tests N`; Node 22
-  // and later default to `spec` and print `ℹ tests N`. Matching one of them makes this criterion a
-  // property of the Node version rather than of the suite.
-  const ran = Number(result.out.match(/^(?:ℹ|#) tests (\d+)/m)?.[1] ?? NaN);
-  const failed = Number(result.out.match(/^(?:ℹ|#) fail (\d+)/m)?.[1] ?? NaN);
-  if (!Number.isFinite(ran)) {
-    return { ran: null, detail: "the suite produced no test summary, so nothing was measured" };
-  }
-  const falsifiers = (result.out.match(/every architectural falsifier is caught/g) ?? []).length;
-  return { code: result.code, ran, failed, falsifiers };
+  const timeoutMs = Number(process.env.UIUX_SUITE_TIMEOUT_MS) || 1_800_000;
+  process.stderr.write(`[release-readiness] running ${files.length} test files, cap ${timeoutMs} ms (UIUX_SUITE_TIMEOUT_MS overrides)\n`);
+  const result = runCapped(root, ["--test", ...files], { timeoutMs, label: `node --test over ${files.length} files` });
+  if (result.timedOut) return { ran: null, detail: result.out.split("\n").filter(Boolean).pop() };
+  return summarizeSuiteOutput(result.out, result.code);
 }
 
 // --- CLI ------------------------------------------------------------------------------------------

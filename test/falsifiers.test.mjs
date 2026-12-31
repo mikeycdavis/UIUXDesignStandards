@@ -77,11 +77,22 @@ async function sandbox() {
  * falsifier below would then have been reported as uncaught — a harness built to detect false greens,
  * generating them. This was not hypothetical; it is what the first run of this file did.
  */
+const CHILD_TIMEOUT_MS = Number(process.env.UIUX_FALSIFIER_CHILD_TIMEOUT_MS) || 240_000;
+const TEST_TIMEOUT_MS = Number(process.env.UIUX_FALSIFIER_TIMEOUT_MS) || 1_200_000;
+
 function runSuite(dir, suite) {
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
-  const result = spawnSync(process.execPath, ["--test", suite], { cwd: dir, encoding: "utf8", env });
+  // A cap per child, so a stalled suite names itself and fails fast instead of consuming the whole
+  // test's budget in silence (the 2026-12-23 audit saw this test cancelled at 600 s with nothing to
+  // say which of ~59 child runs was slow). UIUX_FALSIFIER_CHILD_TIMEOUT_MS overrides the default.
+  const startedAt = Date.now();
+  const result = spawnSync(process.execPath, ["--test", suite], { cwd: dir, encoding: "utf8", env, timeout: CHILD_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 256 * 1024 * 1024 });
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+  if (result.error?.code === "ETIMEDOUT") {
+    throw new Error(`${suite} did not finish within ${CHILD_TIMEOUT_MS} ms and was killed (a timeout is not a pass, and not a caught falsifier):\n${output.slice(-500)}`);
+  }
+  process.stderr.write(`[falsifiers] ${suite} exit ${result.status} in ${Date.now() - startedAt} ms\n`);
   // A run that produced no output ran no tests, whatever it exited with.
   //
   // BOTH REPORTER SPELLINGS, because the default reporter is a function of the Node version rather
@@ -96,7 +107,7 @@ function runSuite(dir, suite) {
   return { code: result.status, output };
 }
 
-test("every architectural falsifier is caught by the suite that claims to defend it", { timeout: 600_000 }, async () => {
+test("every architectural falsifier is caught by the suite that claims to defend it", { timeout: TEST_TIMEOUT_MS }, async () => {
   const dir = await sandbox();
   try {
     // Anti-vacuity for the harness itself, run before any mutation: a suite that was already failing

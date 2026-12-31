@@ -26,6 +26,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import * as readiness from "../scripts/release-readiness.mjs";
 import { assess, projectCatalog, digestOf } from "../scripts/release-readiness.mjs";
 import { loadCatalog } from "../scripts/catalog.mjs";
 
@@ -448,4 +449,62 @@ test("the released snapshot is the one this catalog produces", async () => {
   assert.equal(snapshot.digest, digestOf(live));
   assert.equal(snapshot.rules.length, 70);
   assert.equal(snapshot.counts.forbidden, 15);
+});
+
+// --- Cancelled and timed-out tests are not passes (UIUX audit, 2026-12-23) --------------------------
+//
+// `node --test` counts a test that timed out or was aborted as CANCELLED, not as failed, and exits 1.
+// The suite criterion read only the `fail` count, so a run whose single falsifiers test hit its limit
+// reported "the suite exited 1 with 0 failure(s)": NOT_READY for a reason the report could not name.
+// Reproduced with a one-test file that times out: `fail 0`, `cancelled 1`, exit 1.
+
+test("a cancelled test fails the suite criterion and the detail says so", async () => {
+  const assessment = await assessWith(null, {
+    runSuite: () => ({ code: 1, ran: 500, failed: 0, cancelled: 1, falsifiers: 1 }),
+  });
+  const suite = assessment.byId.get("tests.suite-is-green-and-non-empty");
+  assert.equal(suite.state, "FAILED");
+  assert.match(suite.detail, /1 cancelled/, "the report must name cancellation, not just exit 1 with 0 failures");
+  assert.doesNotMatch(suite.detail, /with 0 failure\(s\)$/, "the old unexplained wording came back");
+  assert.equal(assessment.verdict, "NOT_READY");
+});
+
+test("a cancelled test fails the criterion even when the exit code is 0", async () => {
+  const assessment = await assessWith(null, {
+    runSuite: () => ({ code: 0, ran: 500, failed: 0, cancelled: 2, falsifiers: 1 }),
+  });
+  const suite = assessment.byId.get("tests.suite-is-green-and-non-empty");
+  assert.equal(suite.state, "FAILED");
+  assert.match(suite.detail, /2 cancelled/);
+});
+
+test("a nonzero exit with no counted failure and no cancellation says the cause is unknown", async () => {
+  const assessment = await assessWith(null, {
+    runSuite: () => ({ code: 1, ran: 500, failed: 0, cancelled: 0, falsifiers: 1 }),
+  });
+  const suite = assessment.byId.get("tests.suite-is-green-and-non-empty");
+  assert.equal(suite.state, "FAILED");
+  assert.match(suite.detail, /no counted failure or cancellation/);
+});
+
+test("summarizeSuiteOutput reads cancelled in both reporter spellings", () => {
+  const spec = "ℹ tests 5\nℹ pass 3\nℹ fail 0\nℹ cancelled 1\nℹ skipped 1\nevery architectural falsifier is caught\n";
+  const tap = "# tests 5\n# pass 3\n# fail 0\n# cancelled 1\n# skipped 1\n";
+  const a = readiness.summarizeSuiteOutput(spec, 1);
+  assert.deepEqual([a.ran, a.failed, a.cancelled, a.falsifiers, a.code], [5, 0, 1, 1, 1]);
+  const b = readiness.summarizeSuiteOutput(tap, 1);
+  assert.deepEqual([b.ran, b.failed, b.cancelled, b.code], [5, 0, 1, 1]);
+});
+
+test("summarizeSuiteOutput refuses a summary with no cancelled line rather than assuming zero", () => {
+  const result = readiness.summarizeSuiteOutput("ℹ tests 5\nℹ pass 5\nℹ fail 0\n", 0);
+  assert.equal(result.ran, null, "an unreadable cancelled count must not be read as 0");
+  assert.match(result.detail, /cancelled/);
+});
+
+test("a child that outlives its cap is killed and reported as timed out, naming what it was", () => {
+  const result = readiness.runCapped(ROOT, ["-e", "setTimeout(() => {}, 20000)"], { timeoutMs: 300, label: "sleeper" });
+  assert.equal(result.timedOut, true);
+  assert.match(result.out, /sleeper/);
+  assert.match(result.out, /300 ms/);
 });
