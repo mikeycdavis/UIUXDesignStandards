@@ -128,17 +128,21 @@ function run(root, args, { env = {} } = {}) {
  * `run`, with a cap. A child that outlives `timeoutMs` is killed and the result says which child it
  * was and how long it was given, so a stall names itself instead of looking like a silent hang.
  */
-export function runCapped(root, args, { env = {}, timeoutMs, label = args.join(" ") } = {}) {
+export function runCapped(root, args, { env = {}, timeoutMs, label = args.join(" "), maxBuffer = 256 * 1024 * 1024 } = {}) {
   const childEnv = { ...process.env, ...env };
   delete childEnv.NODE_TEST_CONTEXT;
-  const result = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", env: childEnv, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 256 * 1024 * 1024 });
+  const result = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", env: childEnv, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer });
   const out = `${result.stdout ?? ""}${result.stderr ?? ""}`;
   const timedOut = result.error?.code === "ETIMEDOUT";
-  return {
-    code: result.status,
-    timedOut,
-    out: timedOut ? `${out}\n[release-readiness] ${label} did not finish within ${timeoutMs} ms and was killed.` : out,
-  };
+  // Any other spawn error, or a child that ended with no exit code (killed by a signal), is a run that
+  // established nothing. It is named here rather than left as `code: null`.
+  const failedToRun = !timedOut && (Boolean(result.error) || result.status === null);
+  const note = timedOut
+    ? `\n[release-readiness] ${label} did not finish within ${timeoutMs} ms and was killed.`
+    : failedToRun
+      ? `\n[release-readiness] ${label} produced no exit code (error ${result.error?.code ?? "none"}, signal ${result.signal ?? "none"}).`
+      : "";
+  return { code: result.status, timedOut, failedToRun, out: `${out}${note}` };
 }
 
 /**
@@ -525,7 +529,7 @@ function defaultSuiteRunner(root) {
   const timeoutMs = Number(process.env.UIUX_SUITE_TIMEOUT_MS) || 1_800_000;
   process.stderr.write(`[release-readiness] running ${files.length} test files, cap ${timeoutMs} ms (UIUX_SUITE_TIMEOUT_MS overrides)\n`);
   const result = runCapped(root, ["--test", ...files], { timeoutMs, label: `node --test over ${files.length} files` });
-  if (result.timedOut) return { ran: null, detail: result.out.split("\n").filter(Boolean).pop() };
+  if (result.timedOut || result.failedToRun) return { ran: null, detail: result.out.split("\n").filter(Boolean).pop() };
   return summarizeSuiteOutput(result.out, result.code);
 }
 
