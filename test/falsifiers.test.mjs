@@ -89,8 +89,8 @@ function runSuite(dir, suite) {
   const startedAt = Date.now();
   const result = spawnSync(process.execPath, ["--test", suite], { cwd: dir, encoding: "utf8", env, timeout: CHILD_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 256 * 1024 * 1024 });
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
-  if (result.error?.code === "ETIMEDOUT") {
-    throw new Error(`${suite} did not finish within ${CHILD_TIMEOUT_MS} ms and was killed (a timeout is not a pass, and not a caught falsifier):\n${output.slice(-500)}`);
+  if (result.error) {
+    throw new Error(`${suite} could not complete (${result.error.code}; the limit is ${CHILD_TIMEOUT_MS} ms). A spawn error or a timeout is not a pass, and not a caught falsifier:\n${output.slice(-500)}`);
   }
   process.stderr.write(`[falsifiers] ${suite} exit ${result.status} in ${Date.now() - startedAt} ms\n`);
   // A run that produced no output ran no tests, whatever it exited with.
