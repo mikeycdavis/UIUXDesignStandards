@@ -262,7 +262,7 @@ expects 13.
 - **Verification:**
   ```bash
   ls artifacts/prompts/ | wc -l                               # → 3
-  grep -c "CONFIRMED_BY_OWNER (2026-08-10)" artifacts/prompts/owner-decisions.md   # → 7
+  grep -c "CONFIRMED_BY_OWNER (2026-08-10)" artifacts/prompts/owner-decisions.md   # → 8
   ```
 - **Dependencies:** none.
 
@@ -287,9 +287,9 @@ expects 13.
     **Makes harder.**, **Commits the project to.**, **Known cost accepted.**
 - **Verification:**
   ```bash
-  ls artifacts/adr/*.md | wc -l                                    # → 14
+  ls artifacts/adr/*.md | wc -l                                    # → 18
   grep -L "Known cost accepted" artifacts/adr/*.md | wc -l         # → 0
-  grep -c "^## Alternatives considered" artifacts/adr/*.md | grep -c ":1"   # → 14
+  grep -c "^## Alternatives considered" artifacts/adr/*.md | grep -c ":1"   # → 18
   ```
 - **Dependencies:** the owner-decisions artifact, which several ADRs quote.
 
@@ -308,8 +308,8 @@ expects 13.
   - Deferred sections `13`–`16` exist and carry `READY` or `NOT_STARTED`, never absence.
 - **Verification:**
   ```bash
-  ls artifacts/project-plan-breakdown/*.md | wc -l    # → 17
-  grep -L "^- \*\*Verification:\*\*" artifacts/project-plan-breakdown/0*.md artifacts/project-plan-breakdown/1*.md | wc -l   # → 1 (00-overview lists items but is also the index)
+  ls artifacts/project-plan-breakdown/*.md | wc -l    # → 18
+  grep -L "^- \*\*Verification:\*\*" artifacts/project-plan-breakdown/0*.md artifacts/project-plan-breakdown/1*.md | wc -l   # → 0
   ```
 - **Dependencies:** the ADRs, which the section files reference by number.
 

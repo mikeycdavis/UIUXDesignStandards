@@ -35,7 +35,7 @@ depends on.
   - Every script value begins `node scripts/`.
 - **Verification:**
   ```bash
-  node -e "const p=require('./package.json');const bad=['dependencies','devDependencies','peerDependencies','optionalDependencies'].filter(k=>k in p);if(bad.length)throw new Error(bad.join());console.log(Object.keys(p.scripts).length)"   # → 11
+  node -e "const p=require('./package.json');const bad=['dependencies','devDependencies','peerDependencies','optionalDependencies'].filter(k=>k in p);if(bad.length)throw new Error(bad.join());console.log(Object.keys(p.scripts).length)"   # → 18
   ls package-lock.json 2>/dev/null | wc -l    # → 0
   ```
 - **Dependencies:** none.

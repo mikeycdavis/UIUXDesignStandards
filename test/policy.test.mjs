@@ -342,6 +342,16 @@ test("the JSON envelope names the declaration as a declaration", async () => {
   ]);
 });
 
+test("no fixture file declares `accessibility.target: none` (the plan gives it none; the inline test above is its one owner)", () => {
+  // UIUX T36C4. Plan section 10: "`accessibility.target: none` gets no dedicated fixture - the enum
+  // makes it structurally invalid". A fixture that asserts the same thing is a second owner of one
+  // concept, and the sweep above would then report it as covering a category it only duplicates.
+  const holders = readdirSync(FIXTURES).filter(
+    (f) => f.endsWith(".yml") && /^\s*target:\s*none\s*$/m.test(readFileSync(path.join(FIXTURES, f), "utf8")),
+  );
+  assert.deepEqual(holders, []);
+});
+
 // --- The fixture sweep ----------------------------------------------------------------------------
 
 test("every fixture lands in the category its filename claims", async () => {
