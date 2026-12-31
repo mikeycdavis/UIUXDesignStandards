@@ -465,7 +465,7 @@ test("a cancelled test fails the suite criterion and the detail says so", async 
   const suite = assessment.byId.get("tests.suite-is-green-and-non-empty");
   assert.equal(suite.state, "FAILED");
   assert.match(suite.detail, /1 cancelled/, "the report must name cancellation, not just exit 1 with 0 failures");
-  assert.doesNotMatch(suite.detail, /with 0 failure\(s\)$/, "the old unexplained wording came back");
+  assert.doesNotMatch(suite.detail, /exited 1 with 0 failure\(s\)(;|$)/, "the old unexplained wording came back");
   assert.equal(assessment.verdict, "NOT_READY");
 });
 
@@ -507,4 +507,14 @@ test("a child that outlives its cap is killed and reported as timed out, naming 
   assert.equal(result.timedOut, true);
   assert.match(result.out, /sleeper/);
   assert.match(result.out, /300 ms/);
+});
+
+test("a child that cannot report an exit code is reported with its error, never read as a clean run", () => {
+  // maxBuffer 10 makes spawnSync fail with ENOBUFS and no exit code; a reader of `code` alone would
+  // see null and, in the suite criterion, "exited null with 0 failure(s)".
+  const result = readiness.runCapped(ROOT, ["-e", "console.log('x'.repeat(5000))"], { timeoutMs: 20000, maxBuffer: 10, label: "chatty" });
+  assert.notEqual(result.code, 0);
+  assert.equal(result.failedToRun, true);
+  assert.match(result.out, /chatty/);
+  assert.match(result.out, /ENOBUFS/);
 });
