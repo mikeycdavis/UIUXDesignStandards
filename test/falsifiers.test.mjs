@@ -89,8 +89,10 @@ function runSuite(dir, suite) {
   const startedAt = Date.now();
   const result = spawnSync(process.execPath, ["--test", suite], { cwd: dir, encoding: "utf8", env, timeout: CHILD_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 256 * 1024 * 1024 });
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
-  if (result.error) {
-    throw new Error(`${suite} could not complete (${result.error.code}; the limit is ${CHILD_TIMEOUT_MS} ms). A spawn error or a timeout is not a pass, and not a caught falsifier:\n${output.slice(-500)}`);
+  // No exit code at all (a spawn error, or a kill the harness did not send) is not "non-zero": a mutated
+  // run that died would otherwise satisfy notEqual(code, 0) and read as a caught falsifier.
+  if (result.error || result.status === null || result.signal) {
+    throw new Error(`${suite} could not complete (${result.error?.code ?? "no exit code"}, signal ${result.signal ?? "none"}; the limit is ${CHILD_TIMEOUT_MS} ms). A spawn error or a timeout is not a pass, and not a caught falsifier:\n${output.slice(-500)}`);
   }
   process.stderr.write(`[falsifiers] ${suite} exit ${result.status} in ${Date.now() - startedAt} ms\n`);
   // A run that produced no output ran no tests, whatever it exited with.
