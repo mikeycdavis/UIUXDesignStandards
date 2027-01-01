@@ -128,6 +128,18 @@ function run(root, args, { env = {} } = {}) {
  * `run`, with a cap. A child that outlives `timeoutMs` is killed and the result says which child it
  * was and how long it was given, so a stall names itself instead of looking like a silent hang.
  */
+/**
+ * Read a timeout from the environment. It must be a positive whole number of milliseconds that
+ * spawnSync accepts; anything else (negative, zero, fractional, garbage, out of range) is ignored in
+ * favour of the default AND reported, so a typo cannot silently change a cap or make spawnSync throw.
+ */
+export function positiveMsFromEnv(value, fallback, name) {
+  if (value === undefined || value === "") return { ms: fallback };
+  const n = Number(value);
+  if (Number.isInteger(n) && n > 0 && n <= 2_147_483_647) return { ms: n };
+  return { ms: fallback, warning: `${name}=${JSON.stringify(value)} is not a positive whole number of milliseconds (at most 2147483647), so the default ${fallback} ms is used.` };
+}
+
 export function runCapped(root, args, { env = {}, timeoutMs, label = args.join(" "), maxBuffer = 256 * 1024 * 1024 } = {}) {
   const childEnv = { ...process.env, ...env };
   delete childEnv.NODE_TEST_CONTEXT;
@@ -526,7 +538,9 @@ function defaultSuiteRunner(root) {
   // than a pass, which is the framework behaving correctly and is still a gate establishing nothing.
   const files = readdirSync(path.join(root, "test")).filter((f) => f.endsWith(".test.mjs")).sort().map((f) => `test/${f}`);
   if (files.length === 0) return { ran: null, detail: "no test files were found, so nothing was measured" };
-  const timeoutMs = Number(process.env.UIUX_SUITE_TIMEOUT_MS) || 1_800_000;
+  const cap = positiveMsFromEnv(process.env.UIUX_SUITE_TIMEOUT_MS, 1_800_000, "UIUX_SUITE_TIMEOUT_MS");
+  const timeoutMs = cap.ms;
+  if (cap.warning) process.stderr.write(`[release-readiness] ${cap.warning}\n`);
   process.stderr.write(`[release-readiness] running ${files.length} test files, cap ${timeoutMs} ms (UIUX_SUITE_TIMEOUT_MS overrides)\n`);
   const result = runCapped(root, ["--test", ...files], { timeoutMs, label: `node --test over ${files.length} files` });
   if (result.timedOut || result.failedToRun) return { ran: null, detail: result.out.split("\n").filter(Boolean).pop() };

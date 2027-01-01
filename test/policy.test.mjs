@@ -342,12 +342,23 @@ test("the JSON envelope names the declaration as a declaration", async () => {
   ]);
 });
 
+const DECLARES_TARGET_NONE = /^\s*target:\s*["']?none["']?\s*(#.*)?$/m;
+
+test("the `target: none` guard recognises every way a fixture could spell it", () => {
+  for (const spelling of ["target: none", "  target: none  ", 'target: "none"', "target: 'none'", "target: none # no dedicated fixture"]) {
+    assert.match(spelling, DECLARES_TARGET_NONE, spelling);
+  }
+  for (const other of ["target: framework-baseline", "target: nonexistent", "target: none-of-these"]) {
+    assert.doesNotMatch(other, DECLARES_TARGET_NONE, other);
+  }
+});
+
 test("no fixture file declares `accessibility.target: none` (the plan gives it none; the inline test above is its one owner)", () => {
   // UIUX T36C4. Plan section 10: "`accessibility.target: none` gets no dedicated fixture - the enum
   // makes it structurally invalid". A fixture that asserts the same thing is a second owner of one
   // concept, and the sweep above would then report it as covering a category it only duplicates.
   const holders = readdirSync(FIXTURES).filter(
-    (f) => f.endsWith(".yml") && /^\s*target:\s*none\s*$/m.test(readFileSync(path.join(FIXTURES, f), "utf8")),
+    (f) => f.endsWith(".yml") && DECLARES_TARGET_NONE.test(readFileSync(path.join(FIXTURES, f), "utf8")),
   );
   assert.deepEqual(holders, []);
 });

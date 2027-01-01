@@ -11,6 +11,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -55,4 +56,18 @@ test("the integration contract does not say --evidence is rejected, because vali
   const text = read("docs/integration-contract.md");
   assert.doesNotMatch(text, /`--evidence=<file>` is accepted by the parser and \*\*rejected at exit 2\*\*/);
   assert.match(text, /`--evidence=<file>`[^\n]*ingest/i, "the contract must say what validate does with --evidence");
+});
+
+test("the contract's claims about --evidence are what the commands do", () => {
+  // Behaviour, not wording: run both commands the paragraph describes.
+  const run = (...args) => spawnSync(process.execPath, ["scripts/uiux.mjs", ...args], { cwd: ROOT, encoding: "utf8" });
+  const audit = run("audit", "--evidence=x");
+  assert.equal(audit.status, 2);
+  assert.match(audit.stderr, /audit reaches no verdict/);
+  const validate = run("validate", "--evidence=definitely-missing-record.json");
+  assert.equal(validate.status, 2);
+  assert.match(validate.stderr, /no verdict was reached/);
+  const text = read("docs/integration-contract.md");
+  assert.match(text, /ends the run at exit 2 with no verdict/);
+  assert.match(text, /`audit` reaches no verdict and rejects\s+`--evidence` at exit 2/);
 });

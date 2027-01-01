@@ -22,6 +22,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -517,4 +518,48 @@ test("a child that cannot report an exit code is reported with its error, never 
   assert.equal(result.failedToRun, true);
   assert.match(result.out, /chatty/);
   assert.match(result.out, /ENOBUFS/);
+});
+
+test("a cap is enforced when the child's own child holds the output pipe open", () => {
+  // spawnSync waits for the pipe to close, and SIGKILL reaches only the direct child. A grandchild that
+  // inherits the pipe and outlives it could keep the call blocked well past the cap (the silent hang
+  // the cap exists to prevent). The grandchild's pid is written to a file so the test can end it by pid.
+  const dir = mkdtempSync(path.join(tmpdir(), "uiux-grandchild-"));
+  const pidFile = path.join(dir, "grandchild.pid");
+  const grandchild = "setTimeout(() => {}, 30000)";
+  const child = [
+    "const { spawn } = require('node:child_process');",
+    `const g = spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: 'inherit' });`,
+    `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));`,
+    "setTimeout(() => {}, 30000);",
+  ].join("\n");
+  const started = Date.now();
+  let result;
+  let elapsed;
+  let grandchildPid = 0;
+  try {
+    result = readiness.runCapped(ROOT, ["-e", child], { timeoutMs: 1500, label: "tree" });
+  } finally {
+    elapsed = Date.now() - started;
+    try {
+      grandchildPid = Number(readFileSync(pidFile, "utf8"));
+      if (grandchildPid) process.kill(grandchildPid, "SIGKILL");
+    } catch {}
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.ok(grandchildPid > 0, "the grandchild must have started, or this test measures nothing");
+  assert.equal(result.timedOut, true);
+  assert.ok(elapsed < 10000, `the cap was 1500 ms but the call took ${elapsed} ms: a grandchild held it open`);
+});
+
+test("a timeout from the environment must be a positive whole number of milliseconds, else the default is used and said so", () => {
+  assert.equal(readiness.positiveMsFromEnv("1500", 99, "X").ms, 1500);
+  for (const bad of ["-5", "0", "abc", "1.5", "99999999999", " "]) {
+    const r = readiness.positiveMsFromEnv(bad, 99, "X");
+    assert.equal(r.ms, 99, `"${bad}" must fall back`);
+    assert.match(r.warning, /X/, `"${bad}" must be named as ignored`);
+  }
+  const unset = readiness.positiveMsFromEnv(undefined, 99, "X");
+  assert.equal(unset.ms, 99);
+  assert.equal(unset.warning, undefined);
 });

@@ -45,6 +45,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 import { FALSIFIERS } from "./falsifiers.mjs";
+import { positiveMsFromEnv } from "../scripts/release-readiness.mjs";
 
 /** A copy of the repository the falsifiers can vandalise. Made once; each entry restores after itself. */
 async function sandbox() {
@@ -77,8 +78,11 @@ async function sandbox() {
  * falsifier below would then have been reported as uncaught — a harness built to detect false greens,
  * generating them. This was not hypothetical; it is what the first run of this file did.
  */
-const CHILD_TIMEOUT_MS = Number(process.env.UIUX_FALSIFIER_CHILD_TIMEOUT_MS) || 240_000;
-const TEST_TIMEOUT_MS = Number(process.env.UIUX_FALSIFIER_TIMEOUT_MS) || 1_200_000;
+const childCap = positiveMsFromEnv(process.env.UIUX_FALSIFIER_CHILD_TIMEOUT_MS, 240_000, "UIUX_FALSIFIER_CHILD_TIMEOUT_MS");
+const testCap = positiveMsFromEnv(process.env.UIUX_FALSIFIER_TIMEOUT_MS, 1_200_000, "UIUX_FALSIFIER_TIMEOUT_MS");
+for (const cap of [childCap, testCap]) if (cap.warning) process.stderr.write(`[falsifiers] ${cap.warning}\n`);
+const CHILD_TIMEOUT_MS = childCap.ms;
+const TEST_TIMEOUT_MS = testCap.ms;
 
 function runSuite(dir, suite) {
   const env = { ...process.env };
