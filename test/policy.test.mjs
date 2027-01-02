@@ -342,6 +342,11 @@ test("the JSON envelope names the declaration as a declaration", async () => {
   ]);
 });
 
+// KNOWN, ACCEPTED LIMITATION (owner, 2027-01-02, PR 55 finding L6): this guard reads only the top-level
+// `.yml` files in the fixtures folder, one line at a time, in block style. It does not see flow style
+// (`{target: none}`), a capitalised `None`, a value split across lines, a `.yaml` extension, or a
+// fixture in a subfolder. It exists to stop one known mistake (the T36C4 fixture returning), not to
+// parse YAML; widen it if fixtures ever use another layout.
 const DECLARES_TARGET_NONE = /^\s*target:\s*["']?none["']?\s*(#.*)?$/m;
 
 test("the `target: none` guard recognises every way a fixture could spell it", () => {
