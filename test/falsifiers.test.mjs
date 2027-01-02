@@ -45,6 +45,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 import { FALSIFIERS } from "./falsifiers.mjs";
+import { positiveMsFromEnv } from "../scripts/release-readiness.mjs";
 
 /** A copy of the repository the falsifiers can vandalise. Made once; each entry restores after itself. */
 async function sandbox() {
@@ -77,11 +78,27 @@ async function sandbox() {
  * falsifier below would then have been reported as uncaught — a harness built to detect false greens,
  * generating them. This was not hypothetical; it is what the first run of this file did.
  */
+const childCap = positiveMsFromEnv(process.env.UIUX_FALSIFIER_CHILD_TIMEOUT_MS, 240_000, "UIUX_FALSIFIER_CHILD_TIMEOUT_MS");
+const testCap = positiveMsFromEnv(process.env.UIUX_FALSIFIER_TIMEOUT_MS, 1_200_000, "UIUX_FALSIFIER_TIMEOUT_MS");
+for (const cap of [childCap, testCap]) if (cap.warning) process.stderr.write(`[falsifiers] ${cap.warning}\n`);
+const CHILD_TIMEOUT_MS = childCap.ms;
+const TEST_TIMEOUT_MS = testCap.ms;
+
 function runSuite(dir, suite) {
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
-  const result = spawnSync(process.execPath, ["--test", suite], { cwd: dir, encoding: "utf8", env });
+  // A cap per child, so a stalled suite names itself and fails fast instead of consuming the whole
+  // test's budget in silence (the 2026-12-23 audit saw this test cancelled at 600 s with nothing to
+  // say which of ~59 child runs was slow). UIUX_FALSIFIER_CHILD_TIMEOUT_MS overrides the default.
+  const startedAt = Date.now();
+  const result = spawnSync(process.execPath, ["--test", suite], { cwd: dir, encoding: "utf8", env, timeout: CHILD_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 256 * 1024 * 1024 });
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+  // No exit code at all (a spawn error, or a kill the harness did not send) is not "non-zero": a mutated
+  // run that died would otherwise satisfy notEqual(code, 0) and read as a caught falsifier.
+  if (result.error || result.status === null || result.signal) {
+    throw new Error(`${suite} could not complete (${result.error?.code ?? "no exit code"}, signal ${result.signal ?? "none"}; the limit is ${CHILD_TIMEOUT_MS} ms). A spawn error or a timeout is not a pass, and not a caught falsifier:\n${output.slice(-500)}`);
+  }
+  process.stderr.write(`[falsifiers] ${suite} exit ${result.status} in ${Date.now() - startedAt} ms\n`);
   // A run that produced no output ran no tests, whatever it exited with.
   //
   // BOTH REPORTER SPELLINGS, because the default reporter is a function of the Node version rather
@@ -96,7 +113,7 @@ function runSuite(dir, suite) {
   return { code: result.status, output };
 }
 
-test("every architectural falsifier is caught by the suite that claims to defend it", { timeout: 600_000 }, async () => {
+test("every architectural falsifier is caught by the suite that claims to defend it", { timeout: TEST_TIMEOUT_MS }, async () => {
   const dir = await sandbox();
   try {
     // Anti-vacuity for the harness itself, run before any mutation: a suite that was already failing

@@ -160,9 +160,10 @@ independently of the classification they accompany.
 
 **Implemented.** `node scripts/uiux.mjs validate [path] [--json]`
 
-`--evidence=<file>` is accepted by the parser and **rejected at exit 2**: browser-evidence ingestion
-arrives with section 07, and reading a verdict from a run that silently ignored the evidence supplied
-to it would misstate what was examined.
+`--evidence=<file>` makes `validate` ingest a browser-evidence record. A record that cannot be read or
+is not valid ends the run at exit 2 with no verdict, because a verdict from a run that silently ignored
+the evidence supplied to it would misstate what was examined. `audit` reaches no verdict and rejects
+`--evidence` at exit 2.
 
 ### 3.1 Gate order
 

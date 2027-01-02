@@ -87,7 +87,7 @@ knowledge, the documentation is incomplete.
     controller are described as deferred, with their section files named.
 - **Verification:**
   ```bash
-  node --test test/instructions.test.mjs    # → 11 pass
+  node --test test/instructions.test.mjs    # → 14 pass
   ```
 - **Dependencies:** sections 01 through 10.
 

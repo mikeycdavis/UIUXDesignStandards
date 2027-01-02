@@ -51,7 +51,7 @@ source prompt + external provenance  →  40 standards  →  the freeze  →  ru
 - **Verification:**
   ```bash
   node scripts/rule-identity.mjs        # → exit 0, 70 frozen rules reconciled
-  node --test test/rule-identity.test.mjs   # → 28 pass
+  node --test test/rule-identity.test.mjs   # → 30 pass
   ```
 - **Dependencies:** `02-standards-corpus-and-provenance.md` — a rule cannot name a standard that has
   not been written.

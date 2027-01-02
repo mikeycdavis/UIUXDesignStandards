@@ -22,17 +22,19 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import * as readiness from "../scripts/release-readiness.mjs";
 import { assess, projectCatalog, digestOf } from "../scripts/release-readiness.mjs";
 import { loadCatalog } from "../scripts/catalog.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 /** A suite runner that reports a healthy suite without running one. */
-const greenSuite = () => ({ code: 0, ran: 348, failed: 0, falsifiers: 1 });
+const greenSuite = () => ({ code: 0, ran: 348, failed: 0, cancelled: 0, falsifiers: 1 });
 
 async function sandbox() {
   const dir = await mkdtemp(path.join(tmpdir(), "uiux-release-"));
@@ -228,6 +230,13 @@ test("a criterion nobody could measure is NOT_EVALUATED, and NOT_EVALUATED never
 test("a suite that ran but reported nothing is not a green suite", async () => {
   const assessment = await assessWith(null, { runSuite: () => ({ code: 0, ran: 0, failed: 0, falsifiers: 0 }) });
   assert.equal(assessment.byId.get("tests.suite-is-green-and-non-empty").state, "FAILED");
+});
+
+test("a suite result with no cancelled count is not read as zero cancelled", async () => {
+  const assessment = await assessWith(null, { runSuite: () => ({ code: 0, ran: 500, failed: 0, falsifiers: 1 }) });
+  const suite = assessment.byId.get("tests.suite-is-green-and-non-empty");
+  assert.equal(suite.state, "FAILED");
+  assert.match(suite.detail, /no cancelled count/);
 });
 
 test("a gap that stops being recorded becomes a failure, not a silence", async () => {
@@ -448,4 +457,116 @@ test("the released snapshot is the one this catalog produces", async () => {
   assert.equal(snapshot.digest, digestOf(live));
   assert.equal(snapshot.rules.length, 70);
   assert.equal(snapshot.counts.forbidden, 15);
+});
+
+// --- Cancelled and timed-out tests are not passes (UIUX audit, 2026-12-23) --------------------------
+//
+// `node --test` counts a test that timed out or was aborted as CANCELLED, not as failed, and exits 1.
+// The suite criterion read only the `fail` count, so a run whose single falsifiers test hit its limit
+// reported "the suite exited 1 with 0 failure(s)": NOT_READY for a reason the report could not name.
+// Reproduced with a one-test file that times out: `fail 0`, `cancelled 1`, exit 1.
+
+test("a cancelled test fails the suite criterion and the detail says so", async () => {
+  const assessment = await assessWith(null, {
+    runSuite: () => ({ code: 1, ran: 500, failed: 0, cancelled: 1, falsifiers: 1 }),
+  });
+  const suite = assessment.byId.get("tests.suite-is-green-and-non-empty");
+  assert.equal(suite.state, "FAILED");
+  assert.match(suite.detail, /1 cancelled/, "the report must name cancellation, not just exit 1 with 0 failures");
+  assert.match(suite.detail, /exited 1 with 0 failure\(s\) and 1 cancelled/, "the detail must explain the exit code by the cancellation");
+  assert.equal(assessment.verdict, "NOT_READY");
+});
+
+test("a cancelled test fails the criterion even when the exit code is 0", async () => {
+  const assessment = await assessWith(null, {
+    runSuite: () => ({ code: 0, ran: 500, failed: 0, cancelled: 2, falsifiers: 1 }),
+  });
+  const suite = assessment.byId.get("tests.suite-is-green-and-non-empty");
+  assert.equal(suite.state, "FAILED");
+  assert.match(suite.detail, /2 cancelled/);
+});
+
+test("a nonzero exit with no counted failure and no cancellation says the cause is unknown", async () => {
+  const assessment = await assessWith(null, {
+    runSuite: () => ({ code: 1, ran: 500, failed: 0, cancelled: 0, falsifiers: 1 }),
+  });
+  const suite = assessment.byId.get("tests.suite-is-green-and-non-empty");
+  assert.equal(suite.state, "FAILED");
+  assert.match(suite.detail, /no counted failure or cancellation/);
+});
+
+test("summarizeSuiteOutput reads cancelled in both reporter spellings", () => {
+  const spec = "ℹ tests 5\nℹ pass 3\nℹ fail 0\nℹ cancelled 1\nℹ skipped 1\nevery architectural falsifier is caught\n";
+  const tap = "# tests 5\n# pass 3\n# fail 0\n# cancelled 1\n# skipped 1\n";
+  const a = readiness.summarizeSuiteOutput(spec, 1);
+  assert.deepEqual([a.ran, a.failed, a.cancelled, a.falsifiers, a.code], [5, 0, 1, 1, 1]);
+  const b = readiness.summarizeSuiteOutput(tap, 1);
+  assert.deepEqual([b.ran, b.failed, b.cancelled, b.code], [5, 0, 1, 1]);
+});
+
+test("summarizeSuiteOutput refuses a summary with no cancelled line rather than assuming zero", () => {
+  const result = readiness.summarizeSuiteOutput("ℹ tests 5\nℹ pass 5\nℹ fail 0\n", 0);
+  assert.equal(result.ran, null, "an unreadable cancelled count must not be read as 0");
+  assert.match(result.detail, /cancelled/);
+});
+
+test("a child that outlives its cap is killed and reported as timed out, naming what it was", () => {
+  const result = readiness.runCapped(ROOT, ["-e", "setTimeout(() => {}, 20000)"], { timeoutMs: 300, label: "sleeper" });
+  assert.equal(result.timedOut, true);
+  assert.match(result.out, /sleeper/);
+  assert.match(result.out, /300 ms/);
+});
+
+test("a child that cannot report an exit code is reported with its error, never read as a clean run", () => {
+  // maxBuffer 10 makes spawnSync fail with ENOBUFS and no exit code; a reader of `code` alone would
+  // see null and, in the suite criterion, "exited null with 0 failure(s)".
+  const result = readiness.runCapped(ROOT, ["-e", "console.log('x'.repeat(5000))"], { timeoutMs: 20000, maxBuffer: 10, label: "chatty" });
+  assert.notEqual(result.code, 0);
+  assert.equal(result.failedToRun, true);
+  assert.match(result.out, /chatty/);
+  assert.match(result.out, /ENOBUFS/);
+});
+
+test("a cap is enforced when the child's own child holds the output pipe open", () => {
+  // spawnSync waits for the pipe to close, and SIGKILL reaches only the direct child. A grandchild that
+  // inherits the pipe and outlives it could keep the call blocked well past the cap (the silent hang
+  // the cap exists to prevent). The grandchild's pid is written to a file so the test can end it by pid.
+  const dir = mkdtempSync(path.join(tmpdir(), "uiux-grandchild-"));
+  const pidFile = path.join(dir, "grandchild.pid");
+  const grandchild = "setTimeout(() => {}, 30000)";
+  const child = [
+    "const { spawn } = require('node:child_process');",
+    `const g = spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: 'inherit' });`,
+    `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));`,
+    "setTimeout(() => {}, 30000);",
+  ].join("\n");
+  const started = Date.now();
+  let result;
+  let elapsed;
+  let grandchildPid = 0;
+  try {
+    result = readiness.runCapped(ROOT, ["-e", child], { timeoutMs: 1500, label: "tree" });
+  } finally {
+    elapsed = Date.now() - started;
+    try {
+      grandchildPid = Number(readFileSync(pidFile, "utf8"));
+      if (grandchildPid) process.kill(grandchildPid, "SIGKILL");
+    } catch {}
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.ok(grandchildPid > 0, "the grandchild must have started, or this test measures nothing");
+  assert.equal(result.timedOut, true);
+  assert.ok(elapsed < 10000, `the cap was 1500 ms but the call took ${elapsed} ms: a grandchild held it open`);
+});
+
+test("a timeout from the environment must be a positive whole number of milliseconds, else the default is used and said so", () => {
+  assert.equal(readiness.positiveMsFromEnv("1500", 99, "X").ms, 1500);
+  for (const bad of ["-5", "0", "abc", "1.5", "99999999999", " "]) {
+    const r = readiness.positiveMsFromEnv(bad, 99, "X");
+    assert.equal(r.ms, 99, `"${bad}" must fall back`);
+    assert.match(r.warning, /X/, `"${bad}" must be named as ignored`);
+  }
+  const unset = readiness.positiveMsFromEnv(undefined, 99, "X");
+  assert.equal(unset.ms, 99);
+  assert.equal(unset.warning, undefined);
 });

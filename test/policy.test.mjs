@@ -342,6 +342,32 @@ test("the JSON envelope names the declaration as a declaration", async () => {
   ]);
 });
 
+// KNOWN, ACCEPTED LIMITATION (owner, 2027-01-02, PR 55 finding L6): this guard reads only the top-level
+// `.yml` files in the fixtures folder, one line at a time, in block style. It does not see flow style
+// (`{target: none}`), a capitalised `None`, a value split across lines, a `.yaml` extension, or a
+// fixture in a subfolder. It exists to stop one known mistake (the T36C4 fixture returning), not to
+// parse YAML; widen it if fixtures ever use another layout.
+const DECLARES_TARGET_NONE = /^\s*target:\s*["']?none["']?\s*(#.*)?$/m;
+
+test("the `target: none` guard recognises every way a fixture could spell it", () => {
+  for (const spelling of ["target: none", "  target: none  ", 'target: "none"', "target: 'none'", "target: none # no dedicated fixture"]) {
+    assert.match(spelling, DECLARES_TARGET_NONE, spelling);
+  }
+  for (const other of ["target: framework-baseline", "target: nonexistent", "target: none-of-these"]) {
+    assert.doesNotMatch(other, DECLARES_TARGET_NONE, other);
+  }
+});
+
+test("no fixture file declares `accessibility.target: none` (the plan gives it none; the inline test above is its one owner)", () => {
+  // UIUX T36C4. Plan section 10: "`accessibility.target: none` gets no dedicated fixture - the enum
+  // makes it structurally invalid". A fixture that asserts the same thing is a second owner of one
+  // concept, and the sweep above would then report it as covering a category it only duplicates.
+  const holders = readdirSync(FIXTURES).filter(
+    (f) => f.endsWith(".yml") && DECLARES_TARGET_NONE.test(readFileSync(path.join(FIXTURES, f), "utf8")),
+  );
+  assert.deepEqual(holders, []);
+});
+
 // --- The fixture sweep ----------------------------------------------------------------------------
 
 test("every fixture lands in the category its filename claims", async () => {

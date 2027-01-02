@@ -42,7 +42,7 @@ required. Establishing that is `16-portfolio-integration.md`.
   - The check runs before any rule is evaluated.
 - **Verification:**
   ```bash
-  node --test test/version-identity.test.mjs    # → 10 pass
+  node --test test/version-identity.test.mjs    # → 16 pass
   ```
 - **Dependencies:** `12-release-readiness-and-v1.md`.
 
