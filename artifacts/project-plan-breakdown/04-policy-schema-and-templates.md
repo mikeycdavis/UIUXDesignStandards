@@ -56,7 +56,7 @@ including its mistakes.
 - **Verification:**
   ```bash
   node -e "import('./scripts/jsonschema.mjs').then(async m=>{const fs=await import('node:fs');m.assertSchemaSupported(JSON.parse(fs.readFileSync('./schemas/project-policy.schema.json','utf8')));console.log('supported')})"   # → supported
-  node --test test/policy.test.mjs      # → 28 pass
+  node --test test/policy.test.mjs      # → 30 pass
   ```
 - **Dependencies:** `01-repo-skeleton-and-vendored-core.md`.
 
@@ -80,7 +80,7 @@ including its mistakes.
      identities; it may not add one.
   Plus one-way alias resolution: an accepted legacy spelling normalizes to the canonical rule
   *before* exception, attestation, and applicability semantics are applied, so a finding always
-  names the canonical id. Twenty fixtures in `test/fixtures/policies/`, in four named drawers.
+  names the canonical id. Nineteen fixtures in `test/fixtures/policies/`, in four named drawers.
 - **Acceptance Criteria:**
   - Every invariant fails at exit 2 with status `invalid-semantics`, never exit 1, never as a rule
     result.
@@ -92,7 +92,7 @@ including its mistakes.
 - **Verification:**
   ```bash
   node scripts/policy.mjs test/fixtures/policies/semantic-missing-accessibility-target.yml   # → exit 2, SEMANTICS
-  node --test test/policy.test.mjs    # → the fixture sweep asserts all 20 land in their named drawer
+  node --test test/policy.test.mjs    # → the fixture sweep asserts all 19 land in their named drawer
   ```
 - **Dependencies:** the policy schema; the frozen catalog.
 
@@ -188,7 +188,7 @@ through — the check would look up an id the catalog does not carry and find no
 happens first, findings always name the canonical id, and a test with an injected alias catalog
 proves it, along with the fact that the catalog is unchanged by having been asked.
 
-**Fixture drawers need a sweep, or a fixture in the wrong drawer passes quietly.** Twenty policy
+**Fixture drawers need a sweep, or a fixture in the wrong drawer passes quietly.** Nineteen policy
 fixtures are named `valid-`, `shape-`, `semantic-`, `finding-`. Each individual test asserts its own
 fixture's status, but a fixture nobody wrote a test for would simply sit there. The sweep asserts
 every file lands in the category its name claims, and asserts each drawer is non-empty — because a

@@ -120,7 +120,7 @@ Gate 2   rule evaluation      over the rules the classification admits — and o
   - A detector reports its rule as examined ONLY when it met an instance of that rule's subject.
 - **Verification:**
   ```bash
-  node --test test/audit.test.mjs    # → 27 pass
+  node --test test/audit.test.mjs    # → 94 pass
   ```
 - **Dependencies:** the source-view splitter; the frozen catalog.
 
@@ -144,7 +144,7 @@ Gate 2   rule evaluation      over the rules the classification admits — and o
 - **Verification:**
   ```bash
   node scripts/uiux.mjs validate . ; echo $?    # → 0
-  node --test test/validate.test.mjs            # → 23 pass
+  node --test test/validate.test.mjs            # → 25 pass
   ```
 - **Dependencies:** the detectors; `05-applicability-classifier.md`.
 

@@ -6,9 +6,10 @@
  * This test re-measures the figures listed below (script count, ADR counts, owner-decision count,
  * plan-file counts, and the --evidence wording in the integration contract) and compares each with
  * the number the plan states, so drift in THOSE fails here instead of waiting for an audit. It does
- * not check the per-test-file "# → N pass" figures in the plan files (catalog, provenance,
- * instructions, version-identity and others); those were corrected by hand at the measured values
- * and nothing guards them yet. It reads the stated figure from the document, never from a constant
+ * not check the per-test-file "# → N pass" figures, the whole-suite "# → N pass" figure, the
+ * fixture counts or the falsifier count in the plan files. Those were re-measured by hand, each by
+ * running its own command, during the #54 correction rounds of PR 55, and nothing guards them, so
+ * they can drift again. It reads the stated figure from the document, never from a constant
  * in this file: the plan is what is being held to account.
  */
 import { strict as assert } from "node:assert";

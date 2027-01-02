@@ -98,7 +98,7 @@ Framework: `node:test`, no dependencies.
     be mistaken for a mutation's effect.
 - **Verification:**
   ```bash
-  node --test test/falsifiers.test.mjs    # → 1 pass, 13 falsifiers caught (~70s)
+  node --test test/falsifiers.test.mjs    # → 1 pass, 31 falsifiers caught (about 5 minutes)
   ```
 - **Dependencies:** the fixture corpus.
 
@@ -137,7 +137,7 @@ Framework: `node:test`, no dependencies.
     invariant no entry registers (Standard 40 R11).
 - **Verification:**
   ```bash
-  node --test test/*.test.mjs    # → 334 pass
+  node --test test/*.test.mjs    # → 557 pass
   ```
 - **Dependencies:** the fixture corpus; sections 01 through 09.
 

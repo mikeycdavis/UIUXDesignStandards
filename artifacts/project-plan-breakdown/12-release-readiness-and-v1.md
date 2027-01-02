@@ -60,7 +60,7 @@ The tag is what happens afterwards, if the report has no unrecorded gaps.
   - The drift test names which rules differ, not merely that they do.
 - **Verification:**
   ```bash
-  node --test test/release.test.mjs    # → 22 pass
+  node --test test/release.test.mjs    # → 36 pass
   ```
 - **Dependencies:** the readiness checker.
 

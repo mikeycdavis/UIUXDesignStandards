@@ -123,7 +123,7 @@ depends on.
   - Score remains a summary statistic and never determines status.
 - **Verification:**
   ```bash
-  node --test test/compliance.test.mjs    # → 22 pass
+  node --test test/compliance.test.mjs    # → 23 pass
   ```
 - **Dependencies:** the catalog loader.
 
@@ -167,7 +167,7 @@ depends on.
     `STALE`.
 - **Verification:**
   ```bash
-  node --test test/content-identity.test.mjs    # → 21 pass
+  node --test test/content-identity.test.mjs    # → 22 pass
   grep -c "ls-files\|readFile" scripts/content-identity.mjs    # → 0
   ```
 - **Dependencies:** none beyond the package manifest. Written before its consumers so they import
@@ -206,7 +206,7 @@ depends on.
   - Each test builds and destroys its own repository; none depends on this repository's history.
 - **Verification:**
   ```bash
-  node --test test/content-identity.test.mjs test/package.test.mjs    # → 31 pass
+  node --test test/content-identity.test.mjs test/package.test.mjs    # → 34 pass
   ```
 - **Dependencies:** every preceding item in this section.
 

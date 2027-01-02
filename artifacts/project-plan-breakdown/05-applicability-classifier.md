@@ -49,7 +49,7 @@ contract:
 - **Verification:**
   ```bash
   node scripts/uiux.mjs applicability test/fixtures/web-ui-signals    # → APPLICABLE, 7 signals, each with evidence
-  node --test test/applicability.test.mjs                             # → 23 pass
+  node --test test/applicability.test.mjs                             # → 26 pass
   ```
 - **Dependencies:** `01-repo-skeleton-and-vendored-core.md`.
 
