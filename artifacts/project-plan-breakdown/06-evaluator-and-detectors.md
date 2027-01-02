@@ -34,7 +34,7 @@ Gate 2   rule evaluation      over the rules the classification admits — and o
 - **Deliverables:** `scripts/uiux.mjs` — **partly built in section 05**, which needed the dispatcher
   to run its own verification commands. Completed here: subcommand dispatch (`audit`, `validate`,
   `init`, `applicability`); usage text; flags `--json`, `--dir=`, `--strict` (audit only),
-  `--evidence=` (validate only, and rejected at exit 2 until section 07 implements ingestion),
+  `--evidence=` (`validate` only: section 07 implemented its ingestion, and `audit` rejects it at exit 2),
   `--self` (applicability only); `MAX_READ_BYTES = 400_000`; the search surface reused from
   `applicability.mjs` rather than reimplemented, so one repository has one definition of what was
   looked at; `SELF` as a path set covering the detector file **and its own known-positive suite**,

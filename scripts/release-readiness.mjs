@@ -125,10 +125,6 @@ function run(root, args, { env = {} } = {}) {
 }
 
 /**
- * `run`, with a cap. A child that outlives `timeoutMs` is killed and the result says which child it
- * was and how long it was given, so a stall names itself instead of looking like a silent hang.
- */
-/**
  * Read a timeout from the environment. It must be a positive whole number of milliseconds that
  * spawnSync accepts; anything else (negative, zero, fractional, garbage, out of range) is ignored in
  * favour of the default AND reported, so a typo cannot silently change a cap or make spawnSync throw.
@@ -140,6 +136,10 @@ export function positiveMsFromEnv(value, fallback, name) {
   return { ms: fallback, warning: `${name}=${JSON.stringify(value)} is not a positive whole number of milliseconds (at most 2147483647), so the default ${fallback} ms is used.` };
 }
 
+/**
+ * `run`, with a cap. A child that outlives `timeoutMs` is killed and the result says which child it
+ * was and how long it was given, so a stall names itself instead of looking like a silent hang.
+ */
 export function runCapped(root, args, { env = {}, timeoutMs, label = args.join(" "), maxBuffer = 256 * 1024 * 1024 } = {}) {
   const childEnv = { ...process.env, ...env };
   delete childEnv.NODE_TEST_CONTEXT;
@@ -366,7 +366,10 @@ export async function assess(root = ROOT, { runSuite = defaultSuiteRunner } = {}
     add("tests.suite-is-green-and-non-empty", "The full suite, falsifiers included, runs and passes.", NOT_EVALUATED, suite.detail ?? "the suite was not run");
   } else {
     const wrong = [];
-    const cancelled = suite.cancelled ?? 0;
+    // A summary with no cancelled count is not read as zero (summarizeSuiteOutput refuses it too).
+    const cancelledKnown = Number.isInteger(suite.cancelled);
+    const cancelled = cancelledKnown ? suite.cancelled : 0;
+    if (!cancelledKnown) wrong.push("the suite result states no cancelled count, so cancellation was not measured");
     if (suite.code !== 0) {
       wrong.push(
         suite.failed === 0 && cancelled === 0

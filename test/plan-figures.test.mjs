@@ -3,9 +3,13 @@
  * figures went stale as the project grew (UIUX #54: scripts 18 vs 11, ADRs 18 vs 14, owner
  * decisions 8 vs 7, plan files 18 vs 17), and nothing noticed, because nothing re-measured them.
  *
- * This test re-measures each one from the repository and compares it with the number the plan
- * states, so the next drift fails here instead of waiting for an audit. It reads the stated figure
- * from the document, never from a constant in this file: the plan is what is being held to account.
+ * This test re-measures the figures listed below (script count, ADR counts, owner-decision count,
+ * plan-file counts, and the --evidence wording in the integration contract) and compares each with
+ * the number the plan states, so drift in THOSE fails here instead of waiting for an audit. It does
+ * not check the per-test-file "# → N pass" figures in the plan files (catalog, provenance,
+ * instructions, version-identity and others); those were corrected by hand at the measured values
+ * and nothing guards them yet. It reads the stated figure from the document, never from a constant
+ * in this file: the plan is what is being held to account.
  */
 import { strict as assert } from "node:assert";
 import { test } from "node:test";

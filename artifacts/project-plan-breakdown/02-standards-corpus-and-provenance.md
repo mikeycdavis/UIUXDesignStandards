@@ -64,7 +64,7 @@ written and is visible immediately. That obligation is now Standard 38 R2.
 - **Verification:**
   ```bash
   node scripts/provenance.mjs                # → exit 0
-  node --test test/provenance.test.mjs       # → 19 pass
+  node --test test/provenance.test.mjs       # → 26 pass
   ```
 - **Dependencies:** none for standard-keyed mappings. `ruleId`-keyed mappings wait on section 03.
 

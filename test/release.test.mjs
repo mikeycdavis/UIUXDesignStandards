@@ -34,7 +34,7 @@ import { loadCatalog } from "../scripts/catalog.mjs";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 /** A suite runner that reports a healthy suite without running one. */
-const greenSuite = () => ({ code: 0, ran: 348, failed: 0, falsifiers: 1 });
+const greenSuite = () => ({ code: 0, ran: 348, failed: 0, cancelled: 0, falsifiers: 1 });
 
 async function sandbox() {
   const dir = await mkdtemp(path.join(tmpdir(), "uiux-release-"));
@@ -230,6 +230,13 @@ test("a criterion nobody could measure is NOT_EVALUATED, and NOT_EVALUATED never
 test("a suite that ran but reported nothing is not a green suite", async () => {
   const assessment = await assessWith(null, { runSuite: () => ({ code: 0, ran: 0, failed: 0, falsifiers: 0 }) });
   assert.equal(assessment.byId.get("tests.suite-is-green-and-non-empty").state, "FAILED");
+});
+
+test("a suite result with no cancelled count is not read as zero cancelled", async () => {
+  const assessment = await assessWith(null, { runSuite: () => ({ code: 0, ran: 500, failed: 0, falsifiers: 1 }) });
+  const suite = assessment.byId.get("tests.suite-is-green-and-non-empty");
+  assert.equal(suite.state, "FAILED");
+  assert.match(suite.detail, /no cancelled count/);
 });
 
 test("a gap that stops being recorded becomes a failure, not a silence", async () => {
@@ -466,7 +473,7 @@ test("a cancelled test fails the suite criterion and the detail says so", async 
   const suite = assessment.byId.get("tests.suite-is-green-and-non-empty");
   assert.equal(suite.state, "FAILED");
   assert.match(suite.detail, /1 cancelled/, "the report must name cancellation, not just exit 1 with 0 failures");
-  assert.doesNotMatch(suite.detail, /exited 1 with 0 failure\(s\)(;|$)/, "the old unexplained wording came back");
+  assert.match(suite.detail, /exited 1 with 0 failure\(s\) and 1 cancelled/, "the detail must explain the exit code by the cancellation");
   assert.equal(assessment.verdict, "NOT_READY");
 });
 

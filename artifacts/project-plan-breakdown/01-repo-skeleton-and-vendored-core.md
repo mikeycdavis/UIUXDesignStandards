@@ -91,7 +91,7 @@ depends on.
   - The regex in `catalog.mjs` and the one in the policy schema accept and reject identical strings.
 - **Verification:**
   ```bash
-  node --test test/catalog.test.mjs    # → 17 pass
+  node --test test/catalog.test.mjs    # → 20 pass
   ```
 - **Dependencies:** the two vendored files; the frozen catalog from `03-rule-catalog.md` for a
   non-trivial verification.
